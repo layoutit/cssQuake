@@ -60,6 +60,7 @@ export interface QuakeEntityActivationFlowOptions {
   publishWorldChanged(eventType: "entity.activate" | "level.complete", entityIndex: number, payload?: Record<string, unknown>): void;
   shootables: Pick<QuakeShootablesController, "activate" | "destroy" | "has" | "triggerBossLightning">;
   syncCrosshairTarget(): void;
+  syncHazards?(origin: [number, number, number], triggers?: QuakeTouchedTrigger[]): boolean;
   syncSceneCamera(rotX: number, rotY: number): void;
   syncTouchedTriggers(origin: [number, number, number]): QuakeTouchedTrigger[];
   targets: Pick<QuakeTargetsController, "disableEntity" | "entityIndexesFor" | "fire" | "isDisabled" | "useTargets">;
@@ -134,6 +135,7 @@ export function createQuakeEntityActivationFlow(
     const origin = player.currentOrigin();
     const triggers = options.syncTouchedTriggers(origin);
     options.triggers.setActive(triggers);
+    if (options.syncHazards?.(origin, triggers)) return;
     options.pickups.syncCollision(origin, player.eyeHeight(), STEP_HEIGHT);
     options.viewmodel.syncTransform();
     options.world.syncVisibility(true);

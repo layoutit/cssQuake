@@ -5,7 +5,23 @@ import type { QuakeEntity } from "../types/quake";
 import { PLAYER_HEIGHT, QUAKE_COLLISION_UNIT_SCALE } from "./constants";
 import { quakeTriggerHurtDamageAmount } from "./triggerEffects";
 
-export type QuakeHazardKind = "trigger" | "slime" | "lava" | "fireball";
+export type QuakeHazardKind = "trigger" | "slime" | "lava" | "fireball" | "drown";
+
+export const QUAKE_DROWN_AIR_MS = 12_000;
+export const QUAKE_DROWN_DAMAGE_INTERVAL_MS = 1_000;
+export const QUAKE_DROWN_INITIAL_DAMAGE = 2;
+
+export interface QuakePlayerDrownState {
+  airFinishedAt: number;
+  drownDamage: number;
+  drownPainFinishedAt?: number;
+}
+
+export interface QuakePlayerDrownStepResult {
+  damage: number;
+  nextCheckAt: number | null;
+  state: QuakePlayerDrownState;
+}
 
 export interface QuakeHazardDamage {
   amount: number;
@@ -74,11 +90,73 @@ export function quakePlayerWaterState(
   let waterLevel = 1;
   if (quakeContentsIsLiquid(contentsAt([origin[0], origin[1], footZ + PLAYER_HEIGHT * 0.5]))) {
     waterLevel = 2;
-    if (quakeContentsIsLiquid(contentsAt([origin[0], origin[1], footZ + PLAYER_HEIGHT]))) {
+    // Quake 1.06 SV_CheckWater samples Probe 3 at origin.z + view_ofs.z (eye height).
+    if (quakeContentsIsLiquid(contentsAt([origin[0], origin[1], origin[2]]))) {
       waterLevel = 3;
     }
   }
   return { contents: footContents, waterLevel };
+}
+
+export function createQuakePlayerDrownState(now: number): QuakePlayerDrownState {
+  return {
+    airFinishedAt: now + QUAKE_DROWN_AIR_MS,
+    drownDamage: QUAKE_DROWN_INITIAL_DAMAGE,
+  };
+}
+
+export function shiftQuakePlayerDrownState(
+  state: QuakePlayerDrownState,
+  deltaMs: number,
+): QuakePlayerDrownState {
+  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return state;
+  return {
+    ...state,
+    airFinishedAt: state.airFinishedAt + deltaMs,
+    ...(state.drownPainFinishedAt !== undefined
+      ? { drownPainFinishedAt: state.drownPainFinishedAt + deltaMs }
+      : {}),
+  };
+}
+
+export function stepQuakePlayerDrownState(
+  state: QuakePlayerDrownState,
+  options: {
+    now: number;
+    radsuitActive?: boolean;
+    waterLevel: number;
+  },
+): QuakePlayerDrownStepResult {
+  if (options.waterLevel !== 3 || options.radsuitActive) {
+    return {
+      damage: 0,
+      nextCheckAt: null,
+      state: createQuakePlayerDrownState(options.now),
+    };
+  }
+  if (
+    state.airFinishedAt < options.now &&
+    (state.drownPainFinishedAt ?? -Infinity) < options.now
+  ) {
+    const nextRaw = state.drownDamage + 2;
+    const damage = nextRaw > 15 ? 10 : nextRaw;
+    const drownPainFinishedAt = options.now + QUAKE_DROWN_DAMAGE_INTERVAL_MS;
+    return {
+      damage,
+      nextCheckAt: drownPainFinishedAt + 1,
+      state: {
+        ...state,
+        drownDamage: damage,
+        drownPainFinishedAt,
+      },
+    };
+  }
+  const nextDeadline = Math.max(state.airFinishedAt, state.drownPainFinishedAt ?? -Infinity);
+  return {
+    damage: 0,
+    nextCheckAt: nextDeadline + 1,
+    state,
+  };
 }
 
 export function quakePlayerWaterLevel(

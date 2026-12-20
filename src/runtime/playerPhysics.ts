@@ -15,6 +15,8 @@ export const QUAKE_PMOVE_EDGE_FRICTION = 2;
 export const QUAKE_PLAYER_FALL_LAND_SOUND_VELOCITY = 300 * QUAKE_COLLISION_UNIT_SCALE;
 export const QUAKE_PLAYER_FALL_DAMAGE_VELOCITY = 650 * QUAKE_COLLISION_UNIT_SCALE;
 export const QUAKE_PMOVE_WATER_DAMPING = 0.8;
+export const QUAKE_PMOVE_WATER_SPEED_SCALE = 0.7;
+export const QUAKE_PMOVE_WATER_IDLE_SINK = 60 * QUAKE_COLLISION_UNIT_SCALE;
 export const QUAKE_PMOVE_WATER_SWIM_VELOCITY = 100 * QUAKE_COLLISION_UNIT_SCALE;
 export const QUAKE_PMOVE_SLIME_SWIM_VELOCITY = 80 * QUAKE_COLLISION_UNIT_SCALE;
 export const QUAKE_PMOVE_OTHER_LIQUID_SWIM_VELOCITY = 50 * QUAKE_COLLISION_UNIT_SCALE;
@@ -28,6 +30,7 @@ const QUAKE_PMOVE_STOP_SPEED = 100 * QUAKE_COLLISION_UNIT_SCALE;
 export interface QuakePlayerMoveCommand {
   forwardMove: number;
   jump: boolean;
+  pitchDegrees?: number;
   sideMove: number;
   yawDegrees: number;
 }
@@ -66,24 +69,67 @@ export function updateQuakePlayerPhysics(
   const wishDirectionX = wishSpeed > COLLISION_EPSILON ? wishVelocityX / wishSpeed : 0;
   const wishDirectionY = wishSpeed > COLLISION_EPSILON ? wishVelocityY / wishSpeed : 0;
 
+  if (swimming) {
+    // Quake 1.06 SV_WaterMove (sv_user.c) + PlayerJump (client.qc).
+    const pitch = ((command.pitchDegrees ?? 0) * Math.PI) / 180;
+    const cosPitch = Math.cos(pitch);
+    const sinPitch = Math.sin(pitch);
+    let wishVelX = cosPitch * forwardX * command.forwardMove + rightX * command.sideMove;
+    let wishVelY = cosPitch * forwardY * command.forwardMove + rightY * command.sideMove;
+    let wishVelZ = -sinPitch * command.forwardMove;
+    if (
+      Math.abs(command.forwardMove) <= COLLISION_EPSILON &&
+      Math.abs(command.sideMove) <= COLLISION_EPSILON &&
+      !command.jump
+    ) {
+      wishVelZ -= QUAKE_PMOVE_WATER_IDLE_SINK;
+    }
+
+    const rawWishLength = Math.hypot(wishVelX, wishVelY, wishVelZ);
+    const scaledWishSpeed = Math.min(rawWishLength, QUAKE_PMOVE_MAX_SPEED) * QUAKE_PMOVE_WATER_SPEED_SCALE;
+
+    const speed = Math.hypot(velocity[0], velocity[1], velocity[2]);
+    let newspeed = 0;
+    if (speed > COLLISION_EPSILON) {
+      newspeed = Math.max(0, speed - dt * QUAKE_PMOVE_FRICTION * speed);
+      const frictionFactor = newspeed / speed;
+      velocity[0] *= frictionFactor;
+      velocity[1] *= frictionFactor;
+      velocity[2] *= frictionFactor;
+    }
+
+    if (scaledWishSpeed > COLLISION_EPSILON && rawWishLength > COLLISION_EPSILON) {
+      const addSpeed = scaledWishSpeed - newspeed;
+      if (addSpeed > 0) {
+        const accelSpeed = Math.min(addSpeed, QUAKE_PMOVE_ACCELERATE * scaledWishSpeed * dt);
+        velocity[0] += accelSpeed * (wishVelX / rawWishLength);
+        velocity[1] += accelSpeed * (wishVelY / rawWishLength);
+        velocity[2] += accelSpeed * (wishVelZ / rawWishLength);
+      }
+    }
+
+    if (command.jump) {
+      velocity[2] = Math.max(velocity[2], quakePlayerSwimVelocityForContents(waterMove?.contents));
+      grounded = false;
+    } else if (grounded && velocity[2] > COLLISION_EPSILON) {
+      grounded = false;
+    }
+    return grounded;
+  }
+
   if (grounded) {
     velocity[2] = 0;
     applyQuakeFriction(velocity, dt, frictionScale);
     applyQuakeAccelerate(velocity, wishDirectionX, wishDirectionY, wishSpeed, QUAKE_PMOVE_ACCELERATE, dt);
     if (command.jump) {
-      velocity[2] = swimming
-        ? quakePlayerSwimVelocityForContents(waterMove?.contents)
-        : velocity[2] + jumpVelocity;
+      velocity[2] += jumpVelocity;
       grounded = false;
     }
   } else {
     applyQuakeAirAccelerate(velocity, wishVelocityX, wishVelocityY, wishSpeed, dt);
-    if (command.jump && swimming) {
-      velocity[2] = quakePlayerSwimVelocityForContents(waterMove?.contents);
-    }
   }
 
-  if (!grounded && !swimming) velocity[2] -= gravity * dt;
+  if (!grounded) velocity[2] -= gravity * dt;
   if (waterLevel > 0) applyQuakeWaterDamping(velocity, waterLevel, dt);
   return grounded;
 }

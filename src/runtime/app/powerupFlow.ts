@@ -19,6 +19,7 @@ export interface QuakePowerupFlowOptions {
   isDisposed(): boolean;
   isPaused(): boolean;
   isPlayerDead(): boolean;
+  onPowerupExpired?(finishedField: string, reason: string): void;
   syncHud(): void;
   trace(kind: string, details?: QuakePowerupTraceDetails): void;
 }
@@ -153,6 +154,7 @@ export function createQuakePowerupFlow(options: QuakePowerupFlowOptions): QuakeP
       reason,
     });
     options.syncHud();
+    options.onPowerupExpired?.(finishedField, reason);
   }
 
   function schedulePowerupTimer(finishedField: string): void {

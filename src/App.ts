@@ -333,6 +333,7 @@ const {
   hud: quakeHud,
   bonusOverlay,
   damageOverlay,
+  waterOverlay,
   notify: quakeNotify,
   centerPrint: quakeCenterPrint,
   intermission: quakeIntermissionRoot,
@@ -1439,7 +1440,10 @@ const quakeDebugFly = createQuakeDebugFlyController({
   moveKeyCodes: quakeGameplayInput.moveKeyCodes,
   onDisabledAfterActive: respawnQuakePlayerFromFlyMode,
   setBodyClass: setQuakeBodyClass,
-  setDebugOrigin: (origin) => getPlayer().setDebugOrigin(origin),
+  setDebugOrigin: (origin) => {
+    getPlayer().setDebugOrigin(origin);
+    quakeSceneMount.syncWaterTintAt(origin);
+  },
   speed: QUAKE_DEBUG_FLY_SPEED,
   syncOption: (enabled) => {
     if (debugFlyModeOption) debugFlyModeOption.checked = enabled;
@@ -1795,6 +1799,7 @@ const quakeOptions = createQuakeOptionsFlow({
   syncDebugFlyMode: syncQuakeDebugFlyMode,
   unlockAudio: () => audio.unlock(),
 });
+let quakeDrownPainSoundIndex = 0;
 const quakeHudFlow = createQuakeHudFlow({
   bonusOverlay,
   classicHud,
@@ -1803,9 +1808,15 @@ const quakeHudFlow = createQuakeHudFlow({
   inventory: () => getPlayer().inventory(),
   isPlayerDead: () => quakePlayerDead,
   playDamageViewFeedback: quakeCameraView.playDamageViewFeedback,
+  playDrownPainSound: () => {
+    const useSecond = quakeDrownPainSoundIndex++ % 2 === 1;
+    if (useSecond && audio.playSound("player/drown2.wav", { volume: 0.6 })) return;
+    audio.playEvent("drownPain", { volume: 0.6 });
+  },
   playPainSound: () => audio.playEvent("pain", { volume: 0.58 }),
   syncActiveWeaponViewModel: () => quakeViewmodelAssets.syncActiveWeaponViewModel(),
   trace: markQuakeTrace,
+  waterOverlay,
 });
 const quakePowerups = createQuakePowerupFlow({
   getInventory: () => player?.inventory() ?? null,
@@ -2104,7 +2115,10 @@ quakePointerGameplay = createQuakePointerGameplayFlow({
     rotY: scene.camera.state.rotY ?? 270,
   }),
   setAnalogMove: (x, y) => player?.setAnalogMove(x, y),
-  setDebugOrigin: (origin) => getPlayer().setDebugOrigin(origin),
+  setDebugOrigin: (origin) => {
+    getPlayer().setDebugOrigin(origin);
+    quakeSceneMount.syncWaterTintAt(origin);
+  },
   syncDebugFlyView: quakeCameraView.syncDebugFlyView,
   syncInteractionPresentation: syncQuakeInteractionPresentation,
   trace: quakePointerTrace,
@@ -2151,6 +2165,7 @@ player = createQuakePlayerController({
   onHazardState: () => undefined,
   onInventoryChanged: syncQuakeHud,
   onRespawn: (result, previousOrigin) => quakeSceneMount.respawnScene(result, previousOrigin),
+  onWaterJump: () => audio.playEvent("waterJump", { volume: 0.56 }),
   pointToPoly: quakeCameraView.pointToPoly,
   resolveShootablesCollision: shootables.resolvePlayerCollision,
   syncCrosshairTarget: syncQuakeCrosshairTarget,
@@ -2373,6 +2388,7 @@ const quakeSceneMount = createQuakeSceneMountFlow({
   focusCurrentMenu: () => menu.focusCurrent(),
   host,
   movers,
+  onWaterTintChange: (kind) => quakeHudFlow.setWaterTint(kind),
   pickups: getPickups(),
   player: getPlayer(),
   playerForward: () => forwardDirection(scene.camera.state.rotX ?? 90, scene.camera.state.rotY ?? 270),
@@ -2403,6 +2419,7 @@ quakeEntityActivation = createQuakeEntityActivationFlow({
   addBodyClasses: addQuakeBodyClasses,
   audio,
   clearAttackInput: quakePointerGameplay.clearAttackInput,
+  clearWaterTint: () => quakeHudFlow.setWaterTint(null),
   currentCollisionWorld: () => currentCollisionWorld,
   currentGameLogic: () => currentResult?.gameLogic,
   entities: () => entityByIndex,
@@ -2422,6 +2439,7 @@ quakeEntityActivation = createQuakeEntityActivationFlow({
   player: getPlayer,
   pointToPoly: quakeCameraView.pointToPoly,
   publishWorldChanged: sendQuakeMultiplayerWorldChanged,
+  resetWaterTransition: () => quakeSceneMount.resetWaterTransition(),
   shootables,
   syncCrosshairTarget: syncQuakeCrosshairTarget,
   syncHazards: syncQuakeHazards,
@@ -2459,6 +2477,7 @@ quakePlayerLifecycle = createQuakePlayerLifecycleFlow({
   clearPowerups: () => quakePowerups.clearPowerups(),
   clearText: () => quakeTextPresentation.clear(),
   clearTextCenterPrint: () => quakeTextPresentation.clearCenterPrint(),
+  clearWaterTint: () => quakeHudFlow.setWaterTint(null),
   clearWeaponViewPunch: quakeCameraView.clearWeaponViewPunch,
   controls,
   currentCollisionWorld: () => currentCollisionWorld,
@@ -2648,6 +2667,7 @@ function applyQuakeGamePaused(paused: boolean): void {
   if (currentResult && !quakeAppLoading && !quakePlayerDead) {
     const origin = getPlayer().currentOrigin();
     syncQuakeHazards(origin);
+    getPlayer().resumeMotion();
     getPickups().syncCollision(origin, getPlayer().eyeHeight(), STEP_HEIGHT);
     shootables.syncMonsterRuntime();
     syncQuakeCrosshairTarget();
@@ -5313,6 +5333,8 @@ function syncQuakeDebugGameplay(origin: [number, number, number]): void {
 function applyQuakeUrlView(view: QuakeCssView): void {
   quakeCameraView.clearWeaponViewPunch(false);
   getPlayer().setDebugOrigin(view.origin);
+  quakeSceneMount.resetWaterTransition();
+  quakeSceneMount.syncWaterTintAt(view.origin);
   quakeCameraView.syncSceneCameraAt(view.origin, view.rotX, view.rotY);
   shootables.syncVisibility(view.origin, true);
   viewmodel.syncTransform();
@@ -5522,6 +5544,7 @@ const quakeSaveSession = createCssQuakeSaveSession({
   notify: (message) => quakeTextPresentation.notify(message),
   resetActiveTriggers: () => triggerSystem.resetActive(),
   resetDrownState: () => quakeSceneMount.resetDrownState(),
+  resetWaterTransition: () => quakeSceneMount.resetWaterTransition(),
   resetWeapons: () => weapons.reset(),
   reschedulePowerupTimers: quakePowerups.reschedulePowerupTimers,
   restoreDamageableBrushes: (snapshot) => quakeDamageableBrushes.restore(snapshot),
@@ -5543,6 +5566,7 @@ const quakeSaveSession = createCssQuakeSaveSession({
   syncSceneCameraAt: quakeCameraView.syncSceneCameraAt,
   syncShootablesVisibility: (origin, force) => shootables.syncVisibility(origin, force),
   syncViewmodel: () => viewmodel.syncTransform(),
+  syncWaterTintAt: (origin) => quakeSceneMount.syncWaterTintAt(origin),
   syncWorldVisibility: (force) => world.syncVisibility(force),
   trace: markQuakeTrace,
 });

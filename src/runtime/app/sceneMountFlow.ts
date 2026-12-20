@@ -4,15 +4,22 @@ import type { QuakeEntity, QuakeScene } from "../../types/quake";
 import { buildQuakeClipCollisionWorld, type QuakeCollisionWorld, type QuakeTouchedTrigger } from "../collision";
 import { COLLISION_EPSILON, STEP_HEIGHT } from "../constants";
 import {
+  QUAKE_CONTENTS_LAVA,
+  QUAKE_CONTENTS_SLIME,
   createQuakePlayerDrownState,
   quakeContentsDamageForWaterLevel,
+  quakePlayerSurfaceGaspKind,
   quakeRadsuitProtectedContentsDamage,
   quakeTriggerHurtDamage,
   quakePlayerWaterState,
+  quakeWaterTintForContents,
+  quakeWaterTintForState,
   shiftQuakePlayerDrownState,
   stepQuakePlayerDrownState,
   type QuakeHazardDamage,
   type QuakePlayerDrownState,
+  type QuakePlayerWaterState,
+  type QuakeWaterTintKind,
 } from "../hazards";
 import { dotVec3 } from "../math";
 import type { QuakeSoundController } from "../audio";
@@ -58,6 +65,7 @@ export interface QuakeSceneMountFlowOptions {
   clearPreControllerState(): void;
   currentModelLibrary(): QuakePickupModelLibrary | null;
   currentProgramMetadata(): QuakeProgramMetadata | null;
+  onWaterTintChange?(kind: QuakeWaterTintKind | null): void;
   playerForward(): Vec3;
   powerupActive(finishedField: string): boolean;
   setCamera(spawn: QuakeScene["spawn"]): void;
@@ -76,6 +84,7 @@ export interface QuakeSceneMountFlow {
   mountScene(scene: QuakeScene): void;
   playerViewDot(point: Vec3): number;
   resetDrownState(): void;
+  resetWaterTransition(): void;
   respawnScene(scene: QuakeScene, previousOrigin: [number, number, number]): void;
   resumeAfterPause(pausedForMs: number): void;
   setupMonsterJumpTriggers(scene: QuakeScene): void;
@@ -83,7 +92,10 @@ export interface QuakeSceneMountFlow {
   syncDebugGameplay(origin: [number, number, number]): void;
   syncHazards(origin: [number, number, number], triggers?: QuakeTouchedTrigger[]): boolean;
   syncTouchedTriggers(origin: [number, number, number]): QuakeTouchedTrigger[];
+  syncWaterTintAt(origin: [number, number, number]): void;
 }
+
+const QUAKE_WATER_SPLASH_COOLDOWN_MS = 350;
 
 export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): QuakeSceneMountFlow {
   let entityByIndex = new Map<number, QuakeEntity>();
@@ -91,9 +103,21 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
   let currentCollisionWorld: QuakeCollisionWorld | null = null;
   let modelPivot = { x: 0, y: 0, z: 0 };
   let drownState: QuakePlayerDrownState | null = null;
+  let lastWaterState: QuakePlayerWaterState | null = null;
+  let lastWaterSplashSoundAt = -Infinity;
 
   function resetDrownState(): void {
     drownState = null;
+  }
+
+  function resetWaterTransition(): void {
+    lastWaterState = null;
+    lastWaterSplashSoundAt = -Infinity;
+  }
+
+  function syncWaterTintAt(origin: [number, number, number]): void {
+    const contents = currentCollisionWorld?.contentsAt?.(origin) ?? null;
+    options.onWaterTintChange?.(quakeWaterTintForContents(contents));
   }
 
   function resumeAfterPause(pausedForMs: number): void {
@@ -104,6 +128,8 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
 
   function disposeCurrentScene(): void {
     resetDrownState();
+    resetWaterTransition();
+    options.onWaterTintChange?.(null);
     options.beforeDisposeScene();
     options.clearPreControllerState();
     options.viewmodel.remove();
@@ -156,6 +182,8 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
 
   function respawnScene(scene: QuakeScene, previousOrigin: [number, number, number]): void {
     resetDrownState();
+    resetWaterTransition();
+    options.onWaterTintChange?.(null);
     options.clearPlayerDeath();
     options.triggers.resetActive();
     const runtime = scene.entityManifest.runtime;
@@ -285,12 +313,45 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
       );
     }
     hazard = strongerHazard(hazard, options.pointHazards.hazardAt(origin));
-    const { contents, waterLevel } = quakePlayerWaterState(
+    const waterState = quakePlayerWaterState(
       currentCollisionWorld?.contentsAt,
       origin,
       options.player.eyeHeight(),
     );
+    const { contents, waterLevel } = waterState;
+    const now = performance.now();
     const radsuitPowerupActive = options.powerupActive("radsuit_finished");
+    options.onWaterTintChange?.(quakeWaterTintForState(waterState));
+    if (lastWaterState !== null) {
+      if (lastWaterState.waterLevel === 0 && waterLevel > 0) {
+        if (now - lastWaterSplashSoundAt >= QUAKE_WATER_SPLASH_COOLDOWN_MS) {
+          lastWaterSplashSoundAt = now;
+          const enterEvent = contents === QUAKE_CONTENTS_LAVA
+            ? "lavaEnter"
+            : contents === QUAKE_CONTENTS_SLIME
+              ? "slimeEnter"
+              : "waterEnter";
+          options.audio.playEvent?.(enterEvent, { volume: 0.56 });
+        }
+      } else if (lastWaterState.waterLevel > 0 && waterLevel === 0) {
+        if (now - lastWaterSplashSoundAt >= QUAKE_WATER_SPLASH_COOLDOWN_MS) {
+          lastWaterSplashSoundAt = now;
+          options.audio.playEvent?.("waterExit", { volume: 0.52 });
+        }
+      }
+      if (lastWaterState.waterLevel < 3 && waterLevel === 3) {
+        // Fresh dive from dry/waist: never inherit a stale airFinishedAt from idle time above water.
+        drownState = createQuakePlayerDrownState(now);
+      } else if (lastWaterState.waterLevel === 3 && waterLevel < 3 && !radsuitPowerupActive) {
+        const gasp = quakePlayerSurfaceGaspKind(drownState, now);
+        if (gasp === "heavy") {
+          options.audio.playEvent?.("waterGaspHeavy", { volume: 0.62 });
+        } else if (gasp === "light") {
+          options.audio.playEvent?.("waterGaspLight", { volume: 0.54 });
+        }
+      }
+    }
+    lastWaterState = { contents, waterLevel };
     const contentsHazard = quakeContentsDamageForWaterLevel(contents, waterLevel);
     const radsuitActive = (
       contentsHazard?.kind === "slime" ||
@@ -302,7 +363,6 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
     }
     hazard = strongerHazard(hazard, protectedContentsHazard);
 
-    const now = performance.now();
     const activeDrownState = drownState ?? createQuakePlayerDrownState(now);
     const drownStep = stepQuakePlayerDrownState(activeDrownState, {
       now,
@@ -364,6 +424,7 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
     mountScene,
     playerViewDot,
     resetDrownState,
+    resetWaterTransition,
     respawnScene,
     resumeAfterPause,
     setupMonsterJumpTriggers,
@@ -371,6 +432,7 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
     syncDebugGameplay,
     syncHazards,
     syncTouchedTriggers,
+    syncWaterTintAt,
   };
 }
 

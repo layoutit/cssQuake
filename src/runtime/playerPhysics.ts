@@ -1,7 +1,7 @@
 import type { Vec3 } from "@layoutit/polycss";
 
 import { COLLISION_EPSILON, QUAKE_COLLISION_UNIT_SCALE } from "./constants";
-import { QUAKE_CONTENTS_SLIME, QUAKE_CONTENTS_WATER } from "./hazards";
+import { QUAKE_CONTENTS_SLIME, QUAKE_CONTENTS_SOLID, QUAKE_CONTENTS_WATER, quakeContentsIsLiquid } from "./hazards";
 
 export const QUAKE_PMOVE_DT_CLAMP = 0.05;
 export const QUAKE_PMOVE_MAX_SPEED = 320 * QUAKE_COLLISION_UNIT_SCALE;
@@ -20,6 +20,12 @@ export const QUAKE_PMOVE_WATER_IDLE_SINK = 60 * QUAKE_COLLISION_UNIT_SCALE;
 export const QUAKE_PMOVE_WATER_SWIM_VELOCITY = 100 * QUAKE_COLLISION_UNIT_SCALE;
 export const QUAKE_PMOVE_SLIME_SWIM_VELOCITY = 80 * QUAKE_COLLISION_UNIT_SCALE;
 export const QUAKE_PMOVE_OTHER_LIQUID_SWIM_VELOCITY = 50 * QUAKE_COLLISION_UNIT_SCALE;
+export const QUAKE_PMOVE_WATERJUMP_VELOCITY = 225 * QUAKE_COLLISION_UNIT_SCALE;
+export const QUAKE_PMOVE_WATERJUMP_HORIZONTAL_SPEED = 50 * QUAKE_COLLISION_UNIT_SCALE;
+export const QUAKE_PMOVE_WATERJUMP_MAX_SECONDS = 2;
+export const QUAKE_PMOVE_WATERJUMP_PROBE_DISTANCE = 24 * QUAKE_COLLISION_UNIT_SCALE;
+export const QUAKE_PMOVE_WATERJUMP_WAIST_OFFSET = 32 * QUAKE_COLLISION_UNIT_SCALE;
+export const QUAKE_PMOVE_WATERJUMP_HEAD_OFFSET = 56 * QUAKE_COLLISION_UNIT_SCALE;
 
 const QUAKE_PMOVE_ACCELERATE = 10;
 const QUAKE_PMOVE_AIR_ACCELERATE = 10;
@@ -40,6 +46,73 @@ export interface QuakePlayerWaterMoveState {
   waterLevel?: number;
 }
 
+export interface QuakePlayerWaterJumpProbe {
+  contentsAt?: ((point: Vec3) => number | null | undefined) | null;
+  eyeHeight: number;
+  origin: readonly [number, number, number];
+  traceUse?: ((start: Vec3, end: Vec3) => { fraction: number; planeNormal: Vec3 | null } | null) | null;
+  yawDegrees: number;
+}
+
+export interface QuakePlayerWaterJumpState {
+  moveDirX: number;
+  moveDirY: number;
+  remainingSeconds: number;
+}
+
+export function checkQuakePlayerWaterJump(
+  probe: QuakePlayerWaterJumpProbe,
+): QuakePlayerWaterJumpState | null {
+  // Quake 1.06 SV_CheckWaterJump (sv_user.c): waist solid at +24 qu ahead, open air 24 qu above it.
+  const yaw = (probe.yawDegrees * Math.PI) / 180;
+  const forwardX = -Math.cos(yaw);
+  const forwardY = -Math.sin(yaw);
+  const footZ = probe.origin[2] - Math.max(0, probe.eyeHeight);
+  const waistZ = footZ + QUAKE_PMOVE_WATERJUMP_WAIST_OFFSET;
+  const headZ = footZ + QUAKE_PMOVE_WATERJUMP_HEAD_OFFSET;
+  const aheadX = probe.origin[0] + forwardX * QUAKE_PMOVE_WATERJUMP_PROBE_DISTANCE;
+  const aheadY = probe.origin[1] + forwardY * QUAKE_PMOVE_WATERJUMP_PROBE_DISTANCE;
+  const waistStart: Vec3 = [probe.origin[0], probe.origin[1], waistZ];
+  const waistEnd: Vec3 = [aheadX, aheadY, waistZ];
+
+  const waistTrace = probe.traceUse?.(waistStart, waistEnd) ?? null;
+  const waistSolid =
+    (waistTrace !== null && waistTrace.fraction < 1) ||
+    probe.contentsAt?.(waistEnd) === QUAKE_CONTENTS_SOLID;
+  if (!waistSolid) return null;
+
+  let pushX = forwardX;
+  let pushY = forwardY;
+  if (waistTrace?.planeNormal) {
+    // Reject walkable ramps (matching collision.ts WALKABLE_NORMAL_Z = 0.52) and ceilings.
+    if (Math.abs(waistTrace.planeNormal[2]) >= 0.52) return null;
+    const normalLen = Math.hypot(waistTrace.planeNormal[0], waistTrace.planeNormal[1]);
+    if (normalLen > COLLISION_EPSILON) {
+      pushX = -waistTrace.planeNormal[0] / normalLen;
+      pushY = -waistTrace.planeNormal[1] / normalLen;
+    }
+  }
+
+  // Probe head clearance along the actual push direction so oblique corners cannot shove into a tall wall.
+  const headAheadX = probe.origin[0] + pushX * QUAKE_PMOVE_WATERJUMP_PROBE_DISTANCE;
+  const headAheadY = probe.origin[1] + pushY * QUAKE_PMOVE_WATERJUMP_PROBE_DISTANCE;
+  const headStart: Vec3 = [probe.origin[0], probe.origin[1], headZ];
+  const headEnd: Vec3 = [headAheadX, headAheadY, headZ];
+  const headTrace = probe.traceUse?.(headStart, headEnd) ?? null;
+  const headEndContents = probe.contentsAt?.(headEnd) ?? null;
+  const headBlocked =
+    (headTrace !== null && headTrace.fraction < 1) ||
+    headEndContents === QUAKE_CONTENTS_SOLID ||
+    quakeContentsIsLiquid(headEndContents);
+  if (headBlocked) return null;
+
+  return {
+    moveDirX: pushX * QUAKE_PMOVE_WATERJUMP_HORIZONTAL_SPEED,
+    moveDirY: pushY * QUAKE_PMOVE_WATERJUMP_HORIZONTAL_SPEED,
+    remainingSeconds: QUAKE_PMOVE_WATERJUMP_MAX_SECONDS,
+  };
+}
+
 export function updateQuakePlayerPhysics(
   velocity: Vec3,
   command: QuakePlayerMoveCommand,
@@ -49,8 +122,32 @@ export function updateQuakePlayerPhysics(
   jumpVelocity: number,
   frictionScale = 1,
   waterMove?: QuakePlayerWaterMoveState,
+  waterJump?: QuakePlayerWaterJumpState | null,
 ): boolean {
   const waterLevel = Math.max(0, Math.floor(waterMove?.waterLevel ?? 0));
+  if (waterJump && waterJump.remainingSeconds > 0) {
+    // Quake 1.06 SV_WaterJump (sv_user.c) + SV_Physics_Client (sv_phys.c):
+    // no gravity while FL_WATERJUMP is active in water; cancel immediately if backing off, grounded, or stalled.
+    if (command.forwardMove < -COLLISION_EPSILON || grounded || velocity[2] <= COLLISION_EPSILON) {
+      waterJump.remainingSeconds = 0;
+    } else if (waterLevel === 0) {
+      // Quake 1.06 SV_WaterJump still writes movedir on the clearing tick so the player carries over the lip.
+      waterJump.remainingSeconds = 0;
+      velocity[0] = waterJump.moveDirX;
+      velocity[1] = waterJump.moveDirY;
+      velocity[2] -= gravity * dt;
+      return false;
+    } else {
+      waterJump.remainingSeconds = Math.max(0, waterJump.remainingSeconds - dt);
+      if (waterJump.remainingSeconds <= 0) {
+        waterJump.remainingSeconds = 0;
+      } else {
+        velocity[0] = waterJump.moveDirX;
+        velocity[1] = waterJump.moveDirY;
+        return false;
+      }
+    }
+  }
   const swimming = waterLevel >= 2;
   const yaw = (command.yawDegrees * Math.PI) / 180;
   const forwardX = -Math.cos(yaw);

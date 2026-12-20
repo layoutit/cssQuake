@@ -12,14 +12,22 @@ export type QuakeSoundEvent =
   | "button"
   | "doorMove"
   | "doorStop"
+  | "drownPain"
   | "genericPickup"
   | "healthPickup"
   | "keyPickup"
+  | "lavaEnter"
   | "levelExit"
   | "pain"
   | "platMove"
   | "powerupPickup"
+  | "slimeEnter"
   | "teleport"
+  | "waterEnter"
+  | "waterExit"
+  | "waterGaspHeavy"
+  | "waterGaspLight"
+  | "waterJump"
   | "weaponAxe"
   | "weaponGrenadeLauncher"
   | "weaponLightning"
@@ -58,14 +66,22 @@ const QUAKE_SOUND_EVENT_CANDIDATES: Record<QuakeSoundEvent, string[]> = {
   button: ["buttons/switch02.wav", "buttons/button3.wav", "buttons/airbut1.wav"],
   doorMove: ["doors/doormv1.wav", "doors/doormv2.wav", "doors/drclos4.wav"],
   doorStop: ["doors/drclos4.wav", "doors/hydro2.wav", "doors/doormv1.wav"],
+  drownPain: ["player/drown1.wav", "player/drown2.wav"],
   genericPickup: ["items/itembk2.wav", "items/r_item1.wav", "items/pkup.wav"],
   healthPickup: ["items/health1.wav", "items/r_item1.wav", "items/itembk2.wav"],
   keyPickup: ["items/r_item2.wav", "misc/medkey.wav", "misc/runekey.wav", "items/itembk2.wav"],
+  lavaEnter: ["player/inlava.wav", "player/inh2o.wav"],
   levelExit: ["misc/trigger1.wav", "misc/secret.wav"],
   pain: ["player/pain1.wav", "player/pain2.wav", "player/pain3.wav", "player/pain4.wav"],
   platMove: ["plats/plat1.wav", "plats/plat2.wav", "doors/doormv1.wav"],
   powerupPickup: ["items/damage.wav", "items/protect.wav", "items/suit.wav", "items/itembk2.wav"],
+  slimeEnter: ["player/slimbrn2.wav", "player/inh2o.wav"],
   teleport: ["misc/r_tele1.wav", "misc/r_tele2.wav", "misc/teleport.wav"],
+  waterEnter: ["player/inh2o.wav"],
+  waterExit: ["misc/outwater.wav"],
+  waterGaspHeavy: ["player/gasp2.wav", "player/gasp1.wav"],
+  waterGaspLight: ["player/gasp1.wav"],
+  waterJump: ["player/h2ojump.wav"],
   weaponAxe: ["weapons/ax1.wav", "player/axhit2.wav"],
   weaponGrenadeLauncher: ["weapons/grenade.wav", "weapons/sgun1.wav"],
   weaponLightning: ["weapons/lhit.wav", "weapons/sgun1.wav"],

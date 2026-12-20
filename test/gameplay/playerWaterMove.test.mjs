@@ -7,7 +7,9 @@ const constants = await importTsModule("src/runtime/constants.ts");
 const hazards = await importTsModule("src/runtime/hazards.ts");
 const physics = await importTsModule("src/runtime/playerPhysics.ts");
 const playerMod = await importTsModule("src/runtime/player.ts");
+const audioMod = await importTsModule("src/runtime/audio.ts");
 const entityActivationMod = await importTsModule("src/runtime/app/entityActivationFlow.ts");
+const hudFlowMod = await importTsModule("src/runtime/app/hudFlow.ts");
 const powerupFlowMod = await importTsModule("src/runtime/app/powerupFlow.ts");
 const sceneMountMod = await importTsModule("src/runtime/app/sceneMountFlow.ts");
 
@@ -682,3 +684,370 @@ function assertApproxEqual(actual, expected) {
     `expected ${actual} to approximately equal ${expected}`,
   );
 }
+
+test("SV_CheckWaterJump detects climbable waist-high walls and SV_WaterJump arcs out cleanly", () => {
+  const origin = [0, 0, EYE_HEIGHT];
+  // Yaw 180 faces +X (forwardX = +1, forwardY = 0).
+  const climbable = physics.checkQuakePlayerWaterJump({
+    contentsAt: (pt) => (pt[2] < 48 * SCALE && pt[0] > 16 * SCALE ? hazards.QUAKE_CONTENTS_SOLID : -1),
+    eyeHeight: EYE_HEIGHT,
+    origin,
+    traceUse: (start, end) => (
+      start[2] < 48 * SCALE && end[0] > 16 * SCALE
+        ? { fraction: 0.6, planeNormal: [-1, 0, 0] }
+        : null
+    ),
+    yawDegrees: 180,
+  });
+  assert.ok(climbable, "waist wall with open air above must trigger waterjump");
+  assertApproxEqual(climbable.moveDirX, 50 * SCALE);
+  assertApproxEqual(climbable.moveDirY, 0);
+  assert.equal(climbable.remainingSeconds, 2);
+
+  // Wall taller than head (blocked at footZ + 56 qu) must NOT trigger waterjump.
+  const tooTall = physics.checkQuakePlayerWaterJump({
+    contentsAt: (pt) => (pt[0] > 16 * SCALE ? hazards.QUAKE_CONTENTS_SOLID : -1),
+    eyeHeight: EYE_HEIGHT,
+    origin,
+    traceUse: () => ({ fraction: 0.5, planeNormal: [-1, 0, 0] }),
+    yawDegrees: 180,
+  });
+  assert.equal(tooTall, null, "tall wall blocking head must not trigger waterjump");
+
+  // Walkable underwater ramp (|nz| >= 0.52) must NOT trigger waterjump.
+  const rampHit = physics.checkQuakePlayerWaterJump({
+    contentsAt: () => -1,
+    eyeHeight: EYE_HEIGHT,
+    origin,
+    traceUse: (start) => (start[2] < 48 * SCALE ? { fraction: 0.5, planeNormal: [-0.8, 0, 0.6] } : null),
+    yawDegrees: 180,
+  });
+  assert.equal(rampHit, null, "walkable ramp (normal.z >= 0.52) must not trigger waterjump");
+
+  // Oblique wall normal: head clearance must be checked along -planeNormal (push dir), not forward.
+  const obliqueTallWall = physics.checkQuakePlayerWaterJump({
+    contentsAt: (pt) => (pt[1] > 16 * SCALE ? hazards.QUAKE_CONTENTS_SOLID : -1),
+    eyeHeight: EYE_HEIGHT,
+    origin,
+    traceUse: (start, end) => (
+      start[2] < 48 * SCALE
+        ? { fraction: 0.5, planeNormal: [0, -1, 0] }
+        : (end[1] > 16 * SCALE ? { fraction: 0.5, planeNormal: [0, -1, 0] } : null)
+    ),
+    yawDegrees: 180,
+  });
+  assert.equal(obliqueTallWall, null, "head probe must follow -planeNormal push direction");
+
+  // SV_WaterJump skips gravity while waterLevel > 0, pushes movedir on waterLevel === 0 clear tick, and cancels on S.
+  const vel = [climbable.moveDirX, climbable.moveDirY, physics.QUAKE_PMOVE_WATERJUMP_VELOCITY];
+  const grounded1 = physics.updateQuakePlayerPhysics(
+    vel,
+    { forwardMove: 400 * SCALE, sideMove: 0, jump: false, pitchDegrees: 0, yawDegrees: 180 },
+    false,
+    0.1,
+    800 * SCALE,
+    270 * SCALE,
+    1,
+    { contents: hazards.QUAKE_CONTENTS_WATER, waterLevel: 2 },
+    climbable,
+  );
+  assert.equal(grounded1, false);
+  assertApproxEqual(vel[0], 50 * SCALE);
+  assertApproxEqual(vel[2], 225 * SCALE);
+  assertApproxEqual(climbable.remainingSeconds, 1.9);
+
+  // Clearing waterline (waterLevel === 0) still writes moveDirX/Y on that transition frame and applies gravity.
+  vel[0] = 0;
+  vel[1] = 0;
+  physics.updateQuakePlayerPhysics(
+    vel,
+    MOVE_COMMAND_IDLE,
+    false,
+    0.1,
+    800 * SCALE,
+    270 * SCALE,
+    1,
+    { contents: null, waterLevel: 0 },
+    climbable,
+  );
+  assert.equal(climbable.remainingSeconds, 0, "waterjump must clear once waterLevel reaches 0");
+  assertApproxEqual(vel[0], 50 * SCALE);
+  assertApproxEqual(vel[2], (225 - 80) * SCALE);
+
+  // Pressing backward (S) immediately cancels waterjump so player is never locked out.
+  const backCancel = { moveDirX: 50 * SCALE, moveDirY: 0, remainingSeconds: 2 };
+  physics.updateQuakePlayerPhysics(
+    [50 * SCALE, 0, 225 * SCALE],
+    { forwardMove: -200 * SCALE, sideMove: 0, jump: false, pitchDegrees: 0, yawDegrees: 180 },
+    false,
+    0.05,
+    800 * SCALE,
+    270 * SCALE,
+    1,
+    { contents: hazards.QUAKE_CONTENTS_WATER, waterLevel: 2 },
+    backCancel,
+  );
+  assert.equal(backCancel.remainingSeconds, 0, "pressing S must cancel waterjump immediately");
+});
+
+test("underwater tint, surface gasp thresholds, drown/pain routing, and h2odeath follow Quake 1.06", () => {
+  // v_cshift tint only activates at waterLevel === 3.
+  assert.equal(hazards.quakeWaterTintForState({ contents: hazards.QUAKE_CONTENTS_WATER, waterLevel: 2 }), null);
+  assert.equal(hazards.quakeWaterTintForState({ contents: hazards.QUAKE_CONTENTS_WATER, waterLevel: 3 }), "water");
+  assert.equal(hazards.quakeWaterTintForState({ contents: hazards.QUAKE_CONTENTS_SLIME, waterLevel: 3 }), "slime");
+  assert.equal(hazards.quakeWaterTintForState({ contents: hazards.QUAKE_CONTENTS_LAVA, waterLevel: 3 }), "lava");
+
+  // Surface gasp thresholds: <=3s silent, 3..12s light (gasp1), >12s heavy (gasp2).
+  const drown0 = hazards.createQuakePlayerDrownState(0);
+  assert.equal(hazards.quakePlayerSurfaceGaspKind(drown0, 2_500), null);
+  assert.equal(hazards.quakePlayerSurfaceGaspKind(drown0, 3_000), null);
+  assert.equal(hazards.quakePlayerSurfaceGaspKind(drown0, 4_000), "light");
+  assert.equal(hazards.quakePlayerSurfaceGaspKind(drown0, 12_000), "light");
+  assert.equal(hazards.quakePlayerSurfaceGaspKind(drown0, 12_001), "heavy");
+
+  // HUD flow sets data-liquid + active class, routes drown pain separately, and skips pain sound on lethal hits.
+  const classes = new Set();
+  const attrs = new Map();
+  const overlayEl = {
+    classList: {
+      add: (...names) => names.forEach((n) => classes.add(n)),
+      remove: (...names) => names.forEach((n) => classes.delete(n)),
+      contains: (name) => classes.has(name),
+    },
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+  };
+  let painCalls = 0;
+  let drownPainCalls = 0;
+  const env = createFakeClockEnv();
+  try {
+    const hudFlow = hudFlowMod.createQuakeHudFlow({
+      bonusOverlay: null,
+      classicHud: null,
+      damageOverlay: null,
+      hudElements: { root: null, armor: null, health: null, healthDamage: null, ammo: null },
+      inventory: () => ({ health: 100, armor: 0, armorType: 0, itemFlags: 0, activeWeapon: "shotgun", weapons: new Set(["shotgun"]), shells: 25, nails: 0, rockets: 0, cells: 0, keys: new Set(), powerups: {} }),
+      isPlayerDead: () => false,
+      playDamageViewFeedback: () => {},
+      playDrownPainSound: () => { drownPainCalls += 1; },
+      playPainSound: () => { painCalls += 1; },
+      syncActiveWeaponViewModel: () => {},
+      trace: () => {},
+      waterOverlay: overlayEl,
+    });
+    hudFlow.setWaterTint("slime");
+    assert.equal(attrs.get("data-liquid"), "slime");
+    assert.equal(classes.has("quake-water-overlay-active"), true);
+    hudFlow.setWaterTint(null);
+    assert.equal(classes.has("quake-water-overlay-active"), false);
+    assert.equal(attrs.get("data-liquid"), "slime", "data-liquid persists during 90ms opacity fade-out");
+    hudFlow.setWaterTint("water");
+    assert.equal(attrs.get("data-liquid"), "water");
+    assert.equal(classes.has("quake-water-overlay-active"), true);
+    hudFlow.onDamageFlash(true, { amount: 4, kind: "drown" });
+    assert.equal(drownPainCalls, 1);
+    assert.equal(painCalls, 0);
+    hudFlow.onDamageFlash(true, { amount: 12, kind: "slime" });
+    assert.equal(painCalls, 1);
+    hudFlow.onDamageFlash(true, { amount: 100, kind: "drown", lethal: true });
+    assert.equal(drownPainCalls, 1, "lethal drown must not overlap drown pain with h2odeath");
+    hudFlow.dispose();
+    assert.equal(classes.size, 0, "hudFlow.dispose must clear underwater tint");
+    assert.equal(attrs.has("data-liquid"), false);
+
+    // Non-gibbed underwater death plays player/h2odeath.wav without drawing DeathSound random; gib still gibs.
+    const deathEvents = [];
+    const subPlayer = playerMod.createQuakePlayerController({
+      activateSolidTouch: () => {},
+      canUseGameplayInput: () => true,
+      canTakeDamage: () => true,
+      controls: { getOrigin: () => [0, 0, EYE_HEIGHT], setOrigin: () => {}, update: () => {}, unlock: () => {} },
+      getPitch: () => 0,
+      getYaw: () => 0,
+      getCollisionWorld: () => ({
+        contentsAt: () => hazards.QUAKE_CONTENTS_WATER,
+        floorAt: () => 0,
+        resolve: (o) => ({ origin: o, groundZ: 0, grounded: false }),
+      }),
+      getCurrentScene: () => null,
+      gravity: 800 * SCALE,
+      jumpVelocity: 270 * SCALE,
+      onDamageFlash: () => {},
+      onDeath: (details) => { deathEvents.push(details); return { soundPlayed: true }; },
+      onHazardState: () => {},
+      onInventoryChanged: () => {},
+      onRespawn: () => {},
+      pointToPoly: (p) => [p.x, p.y, p.z],
+      resolveShootablesCollision: (r) => r,
+      syncCamera: () => {},
+      syncCrosshairTarget: () => {},
+      syncHazards: () => false,
+      syncPickups: () => {},
+      syncTouchedTriggers: () => [],
+      syncViewmodel: () => {},
+      syncWorldVisibility: () => {},
+      transitionSerial: () => 0,
+      quakecRandom: () => 0.1,
+    });
+    subPlayer.damage(100, { kind: "drown" });
+    assert.equal(deathEvents.length, 1);
+    assert.equal(deathEvents[0].soundPath, playerMod.QUAKE_PLAYER_WATER_DEATH_SOUND_PATH);
+    assert.equal(deathEvents[0].soundRandom, null, "waterlevel 3 death must not consume DeathSound random");
+
+    // Verify all 7 new sound events resolve against a manifest containing the prepared WAVs.
+    const soundController = audioMod.createQuakeSoundController();
+    soundController.setManifest({
+      version: 1,
+      sounds: {
+        "player/inh2o.wav": "/q/s/inh2o.wav",
+        "player/slimbrn2.wav": "/q/s/slimbrn2.wav",
+        "player/inlava.wav": "/q/s/inlava.wav",
+        "misc/outwater.wav": "/q/s/outwater.wav",
+        "player/gasp1.wav": "/q/s/gasp1.wav",
+        "player/gasp2.wav": "/q/s/gasp2.wav",
+        "player/drown1.wav": "/q/s/drown1.wav",
+        "player/h2ojump.wav": "/q/s/h2ojump.wav",
+      },
+    });
+    const playedUrls = [];
+    const origAudio = globalThis.Audio;
+    globalThis.Audio = class {
+      constructor(url) { this.url = url; this.volume = 1; }
+      play() { playedUrls.push(this.url); return Promise.resolve(); }
+    };
+    try {
+      soundController.unlock();
+      soundController.setMuted(false);
+      for (const evt of ["waterEnter", "slimeEnter", "lavaEnter", "waterExit", "waterGaspLight", "waterGaspHeavy", "drownPain", "waterJump"]) {
+        assert.equal(soundController.playEvent(evt), true, `sound event ${evt} must play`);
+      }
+      assert.equal(playedUrls.length, 8);
+    } finally {
+      globalThis.Audio = origAudio;
+      soundController.dispose();
+    }
+
+    // 60 Hz waterline bobbing throttles splash audio (350ms cooldown), and idle-above-water dive starts fresh 12s air.
+    {
+      const splashEvents = [];
+      let origin = [0, 0, 200 * SCALE];
+      const player = playerMod.createQuakePlayerController({
+        activateSolidTouch: () => {},
+        canUseGameplayInput: () => true,
+        canTakeDamage: () => true,
+        controls: { getOrigin: () => [...origin], setOrigin: (n) => { origin = [...n]; }, update: () => {}, unlock: () => {} },
+        getPitch: () => 0,
+        getYaw: () => 0,
+        getCollisionWorld: () => null,
+        getCurrentScene: () => null,
+        gravity: 800 * SCALE,
+        jumpVelocity: 270 * SCALE,
+        onDamageFlash: () => {},
+        onDeath: () => ({ soundPlayed: false }),
+        onHazardState: () => {},
+        onInventoryChanged: () => {},
+        onRespawn: () => {},
+        pointToPoly: (p) => [p.x, p.y, p.z],
+        resolveShootablesCollision: (r) => r,
+        syncCamera: () => {},
+        syncCrosshairTarget: () => {},
+        syncHazards: () => false,
+        syncPickups: () => {},
+        syncTouchedTriggers: () => [],
+        syncViewmodel: () => {},
+        syncWorldVisibility: () => {},
+        transitionSerial: () => 0,
+      });
+      const sm = sceneMountMod.createQuakeSceneMountFlow({
+        audio: {
+          syncAmbientEntities: () => {},
+          playEvent: (evt) => { splashEvents.push({ at: env.now(), evt }); return true; },
+        },
+        damageableBrushes: { clear: () => {}, setup: () => {} },
+        host: { style: { removeProperty: () => {} } },
+        movers: { clear: () => {}, setup: () => {}, touchingDoorTriggerFields: () => [] },
+        pickups: { clear: () => {}, spawn: () => {}, syncCollision: () => {} },
+        player,
+        pointHazards: { clear: () => {}, setup: () => {}, hazardAt: () => null },
+        shootables: { clear: () => {}, spawn: () => {}, syncVisibility: () => {}, setupMonsterJumpTriggers: () => {} },
+        state: {
+          setCollisionWorld: () => {},
+          setCurrentScene: () => {},
+          setEntityIndex: () => {},
+          setModelPivot: () => {},
+          setTransitionSerial: () => {},
+        },
+        targets: { clear: () => {}, isDisabled: () => false, setup: () => {} },
+        triggers: { clear: () => {}, resetActive: () => {}, setup: () => {}, sync: () => [] },
+        viewmodel: { remove: () => {}, syncTransform: () => {} },
+        weapons: { reset: () => {} },
+        world: { clear: () => {}, mount: () => {}, syncVisibility: () => {}, schedulePresentationResync: () => {} },
+        afterMountScene: () => {},
+        beforeDisposeScene: () => {},
+        clearPlayerDeath: () => {},
+        clearPostControllerState: () => {},
+        clearPreControllerState: () => {},
+        currentModelLibrary: () => null,
+        currentProgramMetadata: () => null,
+        playerForward: () => [1, 0, 0],
+        powerupActive: () => false,
+        setCamera: (sp) => player.spawn(sp),
+        syncCrosshairTarget: () => {},
+        trace: () => {},
+        transitionSerial: () => 0,
+        focusCurrentMenu: () => {},
+      });
+      // Plane at z = 0: below z = 0 is water (-3), above z = 0 is empty (-1).
+      env.setNow(0);
+      sm.mountScene({
+        label: "bob-test",
+        collision: {
+          leaves: [{ contents: -1 }, { contents: hazards.QUAKE_CONTENTS_WATER }],
+          nodes: [{ plane: 0, children: [-1, -2] }],
+          pivot: { x: 0, y: 0, z: 0 },
+          runtime: {
+            brushes: [{ headNode: -1, baseOffset: [0, 0, 0], solid: false }],
+            groundGrid: { cellSize: 16, height: 1, nullSample: -32768, origin: [0, 0], samples: "AAA=", width: 1, zScale: 1 },
+            hullMinsZ: constants.QUAKE_PLAYER_MINS_Z,
+            planes: [{ normal: [0, 0, 1], dist: 0 }],
+            pointHeadNode: 0,
+            solidBrushIndexes: [],
+            triggerBrushIndexes: [],
+          },
+        },
+        entities: [],
+        entityManifest: {
+          runtime: {
+            ambientEntityIndexes: [],
+            damageableBrushEntityIndexes: [],
+            fireballEmitterEntityIndexes: [],
+            moverEntityIndexes: [],
+            moverSupportEntityIndexes: [],
+            pickupEntityIndexes: [],
+            shootableEntityIndexes: [],
+          },
+        },
+        models: [],
+        spawn: { origin: [0, 0, 200 * SCALE], groundZ: 200 * SCALE - EYE_HEIGHT, eyeHeight: EYE_HEIGHT, yaw: 0 },
+      });
+      // Stand idle above water for 15s, then dive to WL3 -> must NOT take immediate drown damage or gasp on quick surface.
+      env.setNow(15_000);
+      sm.syncHazards([0, 0, -20 * SCALE]);
+      assert.equal(player.inventory().health, 100, "diving after 15s idle above water must start fresh 12s breath");
+      env.setNow(15_200);
+      sm.syncHazards([0, 0, 200 * SCALE]);
+      assert.equal(splashEvents.some((e) => e.evt.startsWith("waterGasp")), false, "brief 0.2s dive must not gasp");
+
+      // Bob across WL 0 <-> 1 at 60 Hz for 1 second -> throttled to <= 4 splashes instead of 60.
+      splashEvents.length = 0;
+      for (let f = 1; f <= 60; f++) {
+        env.setNow(20_000 + f * (1000 / 60));
+        sm.syncHazards([0, 0, f % 2 === 0 ? EYE_HEIGHT + 10 * SCALE : EYE_HEIGHT - 10 * SCALE]);
+      }
+      assert.ok(splashEvents.length <= 4, `60 Hz waterline bobbing must be throttled (got ${splashEvents.length})`);
+      sm.disposeCurrentScene();
+    }
+  } finally {
+    env.restore();
+  }
+});

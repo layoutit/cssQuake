@@ -38,6 +38,7 @@ export interface CssQuakeSaveSessionOptions {
   notify(message: string): void;
   resetActiveTriggers(): void;
   resetDrownState?(): void;
+  resetWaterTransition?(): void;
   resetWeapons(): void;
   reschedulePowerupTimers(): void;
   restoreDamageableBrushes(snapshot: CssQuakeSaveSlotV1["damageableBrushes"]): void;
@@ -59,6 +60,7 @@ export interface CssQuakeSaveSessionOptions {
   syncSceneCameraAt(origin: [number, number, number], rotX: number, rotY: number): void;
   syncShootablesVisibility(origin: [number, number, number], force: boolean): void;
   syncViewmodel(): void;
+  syncWaterTintAt?(origin: [number, number, number]): void;
   syncWorldVisibility(force: boolean): void;
   trace(name: string, details: Record<string, unknown>): void;
 }
@@ -145,6 +147,7 @@ export function createCssQuakeSaveSession(options: CssQuakeSaveSessionOptions): 
     options.clearMegahealthRot();
     options.clearPowerupTimers();
     options.resetDrownState?.();
+    options.resetWaterTransition?.();
     options.resetActiveTriggers();
     options.resetWeapons();
     options.restoreTargets(slot.targets);
@@ -161,6 +164,7 @@ export function createCssQuakeSaveSession(options: CssQuakeSaveSessionOptions): 
     options.syncShootablesVisibility(options.currentOrigin(), true);
     options.syncCrosshairTarget();
     options.setGameplayStarted(true);
+    options.syncWaterTintAt?.(options.currentOrigin());
     options.syncHazards?.(options.currentOrigin());
   }
 

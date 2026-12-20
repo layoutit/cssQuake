@@ -23,8 +23,9 @@ export interface QuakeRouteFlowOptions<TView> {
   hasCurrentScene(): boolean;
   hideMainMenu(): void;
   isDisposed(): boolean;
+  isLoadInFlight?(): boolean;
   isLoading(): boolean;
-  loadMap(mapName: string, options: QuakeMapLoadOptions): Promise<void>;
+  loadMap(mapName: string, options: QuakeMapLoadOptions): Promise<boolean | void>;
   mapExists(mapName: string): boolean;
   menuEnabled: boolean;
   compactMultiplayerInviteMapName?: (inviteId: string) => string | null;
@@ -41,7 +42,9 @@ export interface QuakeRouteFlow<TView> {
   clearDebugUrlParams(): void;
   clearGameRoute(): void;
   currentViewUrl(): string;
+  flushPendingPopState(): void;
   handlePopState(): void;
+  hasPendingPopState(): boolean;
   mapLoadView(options: QuakeMapLoadOptions): TView | null;
   routeFromLocation(): QuakeUrlRoute;
   routeView(route: QuakeUrlRoute): TView | null;
@@ -53,6 +56,8 @@ export interface QuakeRouteFlow<TView> {
 export function createQuakeRouteFlow<TView>(
   options: QuakeRouteFlowOptions<TView>,
 ): QuakeRouteFlow<TView> {
+  let pendingPopState = false;
+  let navigationGeneration = 0;
   function routeFromLocation(): QuakeUrlRoute {
     return parseQuakeUrlRouteFromLocation(window.location, {
       compactMultiplayerInviteMapName: options.compactMultiplayerInviteMapName,
@@ -124,12 +129,32 @@ export function createQuakeRouteFlow<TView>(
     }
   }
 
+  function isLoadBusy(): boolean {
+    return options.isLoadInFlight ? options.isLoadInFlight() : options.isLoading();
+  }
+
+  function hasPendingPopState(): boolean {
+    return pendingPopState;
+  }
+
+  function flushPendingPopState(): void {
+    if (!pendingPopState || options.isDisposed() || isLoadBusy()) return;
+    pendingPopState = false;
+    handlePopState();
+  }
+
   function handlePopState(): void {
-    if (options.isDisposed() || options.isLoading()) return;
+    if (options.isDisposed()) return;
+    if (isLoadBusy()) {
+      pendingPopState = true;
+      return;
+    }
+    pendingPopState = false;
     const route = routeFromLocation();
     if (options.currentMapName() === route.mapName && options.hasCurrentScene()) {
       const currentRouteView = routeView(route);
       if (currentRouteView) {
+        navigationGeneration += 1;
         options.applyView(currentRouteView);
         syncPresentation(route);
         return;
@@ -138,6 +163,7 @@ export function createQuakeRouteFlow<TView>(
         navigateToRoute(route);
         return;
       }
+      navigationGeneration += 1;
       syncPresentation(route);
       return;
     }
@@ -145,13 +171,25 @@ export function createQuakeRouteFlow<TView>(
   }
 
   function navigateToRoute(route: QuakeUrlRoute): void {
+    const generation = ++navigationGeneration;
     void options.loadMap(route.mapName, { urlMode: "none", view: route.view })
-      .then(() => {
-        if (!options.isDisposed()) syncPresentation(route);
+      .then((loaded) => {
+        if (options.isDisposed()) return;
+        if (pendingPopState) {
+          if (!isLoadBusy()) flushPendingPopState();
+          return;
+        }
+        if (loaded === false || generation !== navigationGeneration) return;
+        syncPresentation(route);
       })
       .catch((error) => {
         console.error(error);
         if (options.isDisposed()) return;
+        if (pendingPopState) {
+          if (!isLoadBusy()) flushPendingPopState();
+          return;
+        }
+        if (generation !== navigationGeneration) return;
         if (error instanceof QuakeAssetsRegeneratingError) {
           options.setAssetsRegenerating(error.message);
         } else {
@@ -164,7 +202,9 @@ export function createQuakeRouteFlow<TView>(
     clearDebugUrlParams,
     clearGameRoute,
     currentViewUrl,
+    flushPendingPopState,
     handlePopState,
+    hasPendingPopState,
     mapLoadView,
     routeFromLocation,
     routeView,

@@ -2,7 +2,7 @@ import { QUAKE_PLAYER_WEAPON_FIRE_FACTS } from "../../generated/quakeProgramFact
 import type { QuakeWeaponId } from "../hud";
 import type { QuakeLoadingProgressTracker } from "../loadingConsole";
 import type { QuakeViewmodelController, QuakeViewmodelModel } from "../viewmodel";
-import type { QuakeAssetManifest } from "./session";
+import { QuakeAssetsRegeneratingError, type QuakeAssetManifest } from "./session";
 
 const QUAKE_DEFAULT_WEAPON_VIEWMODEL_PATH = "progs/v_shot.mdl";
 
@@ -16,7 +16,7 @@ export interface QuakeViewmodelAssetFlowOptions {
 
 export interface QuakeViewmodelAssetFlow {
   clearMountedState(): void;
-  mount(modelPromise?: Promise<QuakeViewmodelModel>): Promise<void>;
+  mount(modelPromise?: Promise<QuakeViewmodelModel>, isStale?: () => boolean): Promise<void>;
   preload(progress?: QuakeLoadingProgressTracker, modelPath?: string): Promise<QuakeViewmodelModel>;
   syncActiveWeaponViewModel(): void;
 }
@@ -36,38 +36,50 @@ export function createQuakeViewmodelAssetFlow(options: QuakeViewmodelAssetFlowOp
     modelPath = QUAKE_DEFAULT_WEAPON_VIEWMODEL_PATH,
   ): Promise<QuakeViewmodelModel> {
     const normalizedPath = normalizeViewModelPath(modelPath) ?? QUAKE_DEFAULT_WEAPON_VIEWMODEL_PATH;
-    let promise = modelPromises.get(normalizedPath);
+    const url = viewModelUrl(normalizedPath);
+    const cacheKey = `${normalizedPath}::${url ?? ""}`;
+    let promise = modelPromises.get(cacheKey);
     if (!promise) {
-      promise = fetchViewModel(normalizedPath, progress).catch((error: unknown) => {
-        modelPromises.delete(normalizedPath);
+      const created = fetchViewModel(normalizedPath, url, progress).catch((error: unknown) => {
+        if (modelPromises.get(cacheKey) === created) modelPromises.delete(cacheKey);
         throw error;
       });
-      modelPromises.set(normalizedPath, promise);
+      promise = created;
+      modelPromises.set(cacheKey, promise);
     }
     return promise;
   }
 
   async function fetchViewModel(
     modelPath = QUAKE_DEFAULT_WEAPON_VIEWMODEL_PATH,
+    url = viewModelUrl(modelPath),
     progress?: QuakeLoadingProgressTracker,
   ): Promise<QuakeViewmodelModel> {
     const completeWeaponTask = progress?.startTask("Weapon model");
-    const url = viewModelUrl(modelPath);
-    if (!url) throw new Error(`No prepared Quake weapon viewmodel registered for ${modelPath}.`);
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Could not load ${url}.`);
-    const model = await response.json() as QuakeViewmodelModel;
-    const modelSource = normalizeViewModelPath(model.source);
-    if (modelSource && modelSource !== modelPath) {
-      throw new Error(`Prepared Quake weapon viewmodel ${url} is ${model.source}, expected ${modelPath}.`);
+    try {
+      if (!url) throw new Error(`No prepared Quake weapon viewmodel registered for ${modelPath}.`);
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Could not load ${url}.`);
+      let model: QuakeViewmodelModel;
+      try {
+        model = await response.json() as QuakeViewmodelModel;
+      } catch (error) {
+        if (error instanceof SyntaxError) throw new QuakeAssetsRegeneratingError();
+        throw error;
+      }
+      const modelSource = normalizeViewModelPath(model.source);
+      if (modelSource && modelSource !== modelPath) {
+        throw new Error(`Prepared Quake weapon viewmodel ${url} is ${model.source}, expected ${modelPath}.`);
+      }
+      return model;
+    } finally {
+      completeWeaponTask?.();
     }
-    completeWeaponTask?.();
-    return model;
   }
 
-  async function mount(modelPromise = preload()): Promise<void> {
+  async function mount(modelPromise = preload(), isStale?: () => boolean): Promise<void> {
     const model = await modelPromise;
-    if (options.isDisposed()) return;
+    if (options.isDisposed() || isStale?.()) return;
     mountModel(model);
     syncActiveWeaponViewModel();
   }

@@ -30,11 +30,11 @@ export interface QuakeMenuControllerOptions {
   levelPanel: HTMLElement | null;
   aboutPanel: HTMLElement | null;
   optionsPanel: HTMLElement | null;
-  onSelectNewGame?(): void | Promise<void>;
+  onSelectNewGame?(): boolean | void | Promise<boolean | void>;
   onShowMultiplayer?(): void;
-  onLoadGame?(): void | Promise<void>;
+  onLoadGame?(): boolean | void | Promise<boolean | void>;
   onSaveGame?(): void | Promise<void>;
-  onSelectLevel?(mapName: string): void | Promise<void>;
+  onSelectLevel?(mapName: string): boolean | void | Promise<boolean | void>;
   onSelectQuit?(): void;
   canLoadGame?(): boolean;
   canSaveGame?(): boolean;
@@ -174,11 +174,11 @@ export function createQuakeMenuController({
     syncSinglePlayerItemAvailability();
     hideMainMenu();
     Promise.resolve(onSelectNewGame())
-      .then(() => {
+      .then((loaded) => {
         startingNewGame = false;
         clearPendingMainMenu();
         syncSinglePlayerItemAvailability();
-        controls.lock();
+        if (loaded !== false) controls.lock();
       })
       .catch((error: unknown) => {
         console.error(error);
@@ -195,10 +195,10 @@ export function createQuakeMenuController({
     syncSinglePlayerItemAvailability();
     hideMainMenu();
     Promise.resolve(onLoadGame())
-      .then(() => {
+      .then((loaded) => {
         loadingGame = false;
         syncSinglePlayerItemAvailability();
-        controls.lock();
+        if (loaded !== false) controls.lock();
       })
       .catch((error: unknown) => {
         console.error(error);
@@ -655,10 +655,10 @@ export function createQuakeMenuController({
     setLoadingLevel(mapName);
     hideMainMenu();
     Promise.resolve(onSelectLevel(mapName))
-      .then(() => {
-        setCurrentLevel(mapName);
+      .then((loaded) => {
+        if (loaded !== false) setCurrentLevel(mapName);
         setLoadingLevel(null);
-        controls.lock();
+        if (loaded !== false) controls.lock();
       })
       .catch((error: unknown) => {
         console.error(error);

@@ -185,7 +185,7 @@ export interface QuakeDebugRuntime {
   hideMainMenu(): void;
   inventory(): QuakePlayerInventory;
   isLoading(): boolean;
-  loadMap(mapName: string): Promise<void>;
+  loadMap(mapName: string): Promise<boolean | void>;
   mapExists(mapName: string): boolean;
   getWeaponTuning(): QuakeResolvedViewmodelTuning;
   resetWeaponTuning(): QuakeResolvedViewmodelTuning;
@@ -532,7 +532,8 @@ async function loadQuakeDebugMap(runtime: QuakeDebugRuntime, mapName: string): P
   }
   if (runtime.isLoading()) return false;
   runtime.hideMainMenu();
-  await runtime.loadMap(nextMapName);
+  const loaded = await runtime.loadMap(nextMapName);
+  if (loaded === false) return false;
   runtime.hideMainMenu();
   return true;
 }

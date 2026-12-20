@@ -954,6 +954,7 @@ function setQuakeAssetManifest(manifest: QuakeAssetManifest): void {
   mountQuakeMultiplayerMapSelector();
   syncQuakeMultiplayerControlGlyph(multiplayerMapSelect);
   menu.setCurrentLevel(currentMapName);
+  if (!audio.isMuted()) void quakeSoundManifest.ensureLoaded();
 }
 
 interface QuakeMultiplayerMenuState {
@@ -1538,6 +1539,7 @@ const quakeRoute = createQuakeRouteFlow<QuakeCssView>({
   hasCurrentScene: () => currentResult !== null,
   hideMainMenu: () => menu.hideMainMenu(),
   isDisposed: () => quakeAppDisposed,
+  isLoadInFlight: () => quakeMapLoader.isLoadInFlight() || quakeLoading.isStartupInFlight(),
   isLoading: () => quakeAppLoading,
   loadMap: loadQuakeMap,
   mapExists: quakeAssetCatalog.mapExists,
@@ -2966,7 +2968,7 @@ function respawnQuakePlayerFromDeath(): boolean {
   return quakePlayerLifecycle.respawnFromDeath();
 }
 
-async function startQuakeNewGame(): Promise<void> {
+async function startQuakeNewGame(): Promise<boolean> {
   requestQuakeLandscapeOnMobile(quakeApp).then((result) => {
     markQuakeTrace("landscape-lock-request", result);
   }).catch((error: unknown) => {
@@ -2975,7 +2977,7 @@ async function startQuakeNewGame(): Promise<void> {
       message: error instanceof Error ? error.message : String(error),
     });
   });
-  await quakePlayerLifecycle.startNewGame();
+  return await quakePlayerLifecycle.startNewGame();
 }
 
 function resumeQuakeGameplayAfterMapLoad(): void {
@@ -5342,27 +5344,31 @@ function applyQuakeUrlView(view: QuakeCssView): void {
   syncQuakeCrosshairTarget();
 }
 
-async function loadQuakeMap(mapName: string, options: QuakeMapLoadOptions = {}): Promise<void> {
-  await quakeMapLoader.loadMap(mapName, options);
+async function loadQuakeMap(mapName: string, options: QuakeMapLoadOptions = {}): Promise<boolean> {
+  return await quakeMapLoader.loadMap(mapName, options);
 }
 
 async function completeQuakeSceneReadiness(
   modelPromise = quakeViewmodelAssets.preload(),
   progress?: QuakeLoadingProgressTracker,
+  isStale?: () => boolean,
 ): Promise<void> {
+  if (isStale?.()) return;
   const completeEffectSpritesTask = progress?.startTask("Effect sprites");
   try {
     await quakeEffectSpriteFlow.preload();
   } finally {
     completeEffectSpritesTask?.();
   }
+  if (isStale?.()) return;
   const completeWorldTexturesTask = progress?.startTask("World textures");
   try {
     await world.waitForVisibleTextures();
   } finally {
     completeWorldTexturesTask?.();
   }
-  await quakeLoading.completeSceneReadiness(modelPromise, quakeViewmodelAssets.mount, progress);
+  if (isStale?.()) return;
+  await quakeLoading.completeSceneReadiness(modelPromise, quakeViewmodelAssets.mount, progress, isStale);
 }
 
 function installQuakeAppDebugHooks(): void {
@@ -5418,10 +5424,12 @@ async function loadProgramMetadata(progress?: QuakeLoadingProgressTracker): Prom
 async function loadQuake(): Promise<void> {
   await quakeLoading.loadStartup({
     fetchManifest: fetchQuakeAssetManifest,
+    hasPendingNavigation: () => quakeRoute.hasPendingPopState(),
     initializedLine: QUAKE_LOADING_CONSOLE_INITIALIZED_LINE,
     loadMap: loadQuakeMap,
     loadPickupModels,
     loadProgramMetadata,
+    onStartupSettled: () => quakeRoute.flushPendingPopState(),
     pakLine: QUAKE_LOADING_CONSOLE_PAK_LINE,
     preloadWeapon: (progress) => quakeViewmodelAssets.preload(progress),
     routeFromLocation: quakeUrlRouteFromLocation,
@@ -5575,6 +5583,7 @@ const quakeMapLoader = createQuakeAppMapLoader<QuakeCssView, QuakeViewmodelModel
   completeSceneReadiness: completeQuakeSceneReadiness,
   createProgressTracker: (status) => quakeLoading.createProgressTracker(status),
   fetchScene: fetchQuakeScene,
+  hasPendingNavigation: () => quakeRoute.hasPendingPopState(),
   isDisposed: () => quakeAppDisposed,
   mapLoadView: quakeMapLoadView,
   mountScene: quakeSceneMount.mountScene,
@@ -5584,6 +5593,7 @@ const quakeMapLoader = createQuakeAppMapLoader<QuakeCssView, QuakeViewmodelModel
     if (multiplayerMapSelect) multiplayerMapSelect.value = mapName;
     syncQuakeMultiplayerControlGlyph(multiplayerMapSelect);
   },
+  onLoadSettled: () => quakeRoute.flushPendingPopState(),
   preloadMapAssets: preloadQuakeMapModelRenderBundleAssets,
   preloadSceneAssets: preloadQuakeSceneModelRenderBundleAssets,
   preloadWeapon: (progress) => quakeViewmodelAssets.preload(progress),
@@ -5707,7 +5717,7 @@ installQuakeAppDebugHooks();
 
 void loadQuake().catch((error) => {
   console.error(error);
-  if (!quakeAppDisposed) {
+  if (!quakeAppDisposed && !quakeRoute.hasPendingPopState() && !quakeMapLoader.isLoadInFlight()) {
     if (error instanceof QuakeAssetsRegeneratingError) {
       setQuakeAssetsRegenerating(error.message);
     } else {

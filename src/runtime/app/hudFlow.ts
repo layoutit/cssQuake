@@ -3,6 +3,7 @@ import {
   type QuakeHudElements,
   type QuakePlayerInventory,
 } from "../hud";
+import type { QuakeWaterTintKind } from "../hazards";
 import type { QuakePlayerDamageFeedback } from "../player";
 
 const DEFAULT_QUAKE_HUD_DAMAGE_CUE_MS = 900;
@@ -22,9 +23,11 @@ export interface QuakeHudFlowOptions {
   inventory: () => QuakePlayerInventory;
   isPlayerDead: () => boolean;
   playDamageViewFeedback: (feedback: QuakePlayerDamageFeedback | undefined) => void;
+  playDrownPainSound?: () => void;
   playPainSound: () => void;
   syncActiveWeaponViewModel: () => void;
   trace: (label: string, details?: QuakeHudTraceDetails) => void;
+  waterOverlay?: HTMLElement | null;
 }
 
 export interface QuakeHudFlow {
@@ -34,6 +37,7 @@ export interface QuakeHudFlow {
   flashDamageFeedback: (feedback?: QuakePlayerDamageFeedback) => void;
   flashBonusOverlay: () => void;
   onDamageFlash: (active: boolean, feedback?: QuakePlayerDamageFeedback) => void;
+  setWaterTint: (kind: QuakeWaterTintKind | null) => void;
   showDeathDamageFeedback: () => void;
   sync: () => void;
 }
@@ -49,6 +53,21 @@ export function createQuakeHudFlow(options: QuakeHudFlowOptions): QuakeHudFlow {
   let damageCueActive = false;
   let bonusTimer: number | null = null;
   let bonusSerial = 0;
+  let activeWaterTint: QuakeWaterTintKind | null = null;
+
+  function setWaterTint(kind: QuakeWaterTintKind | null): void {
+    if (activeWaterTint === kind) return;
+    activeWaterTint = kind;
+    const overlay = options.waterOverlay;
+    if (!overlay) return;
+    if (kind) {
+      overlay.setAttribute?.("data-liquid", kind);
+      overlay.classList.add("quake-water-overlay-active");
+    } else {
+      overlay.classList.remove("quake-water-overlay-active");
+    }
+    options.trace("hud-water-overlay", { kind });
+  }
 
   function clearDamageTimer(): void {
     if (damageTimer === null) return;
@@ -107,7 +126,13 @@ export function createQuakeHudFlow(options: QuakeHudFlowOptions): QuakeHudFlow {
       setDamageCue(false);
       damageTimer = null;
     }, damageCueMs);
-    options.playPainSound();
+    if (!feedback?.lethal) {
+      if (feedback?.kind === "drown" && options.playDrownPainSound) {
+        options.playDrownPainSound();
+      } else {
+        options.playPainSound();
+      }
+    }
   }
 
   function flashDamageFeedback(feedback?: QuakePlayerDamageFeedback): void {
@@ -183,6 +208,8 @@ export function createQuakeHudFlow(options: QuakeHudFlowOptions): QuakeHudFlow {
   }
 
   function dispose(): void {
+    setWaterTint(null);
+    options.waterOverlay?.removeAttribute?.("data-liquid");
     clearBonusOverlay();
     clearDeathDamageFeedback();
   }
@@ -194,6 +221,7 @@ export function createQuakeHudFlow(options: QuakeHudFlowOptions): QuakeHudFlow {
     flashDamageFeedback,
     flashBonusOverlay,
     onDamageFlash,
+    setWaterTint,
     showDeathDamageFeedback,
     sync,
   };

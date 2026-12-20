@@ -59,6 +59,7 @@ export interface QuakeAppDomElements {
   hud: HTMLElement | null;
   bonusOverlay: HTMLElement | null;
   damageOverlay: HTMLElement | null;
+  waterOverlay: HTMLElement | null;
   notify: HTMLElement | null;
   centerPrint: HTMLElement | null;
   intermission: HTMLElement | null;
@@ -130,6 +131,7 @@ export function queryQuakeAppDom(): QuakeAppDomElements {
     hud: quakeElement("quake-hud"),
     bonusOverlay: quakeElement("quake-bonus-overlay"),
     damageOverlay: quakeElement("quake-damage-overlay"),
+    waterOverlay: quakeElement("quake-water-overlay"),
     notify: quakeElement("quake-notify"),
     centerPrint: quakeElement("quake-centerprint"),
     intermission: quakeElement("quake-intermission"),

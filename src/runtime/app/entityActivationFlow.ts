@@ -45,6 +45,7 @@ export interface QuakeEntityActivationFlowOptions {
   addBodyClasses(...classNames: string[]): void;
   audio: Pick<QuakeSoundController, "playEvent" | "playSound">;
   clearAttackInput(): void;
+  clearWaterTint?(): void;
   currentCollisionWorld(): Pick<QuakeCollisionWorld, "traceUse"> | null;
   currentGameLogic(): QuakeGameLogicFacts | null | undefined;
   entities(): ReadonlyMap<number, QuakeEntity>;
@@ -58,6 +59,7 @@ export interface QuakeEntityActivationFlowOptions {
   player(): Pick<QuakePlayerController, "clearLevelState" | "currentOrigin" | "damage" | "eyeHeight" | "push" | "teleportTo">;
   pointToPoly(point: { x: number; y: number; z: number }): Vec3;
   publishWorldChanged(eventType: "entity.activate" | "level.complete", entityIndex: number, payload?: Record<string, unknown>): void;
+  resetWaterTransition?(): void;
   shootables: Pick<QuakeShootablesController, "activate" | "destroy" | "has" | "triggerBossLightning">;
   syncCrosshairTarget(): void;
   syncHazards?(origin: [number, number, number], triggers?: QuakeTouchedTrigger[]): boolean;
@@ -135,6 +137,7 @@ export function createQuakeEntityActivationFlow(
     const origin = player.currentOrigin();
     const triggers = options.syncTouchedTriggers(origin);
     options.triggers.setActive(triggers);
+    options.resetWaterTransition?.();
     if (options.syncHazards?.(origin, triggers)) return;
     options.pickups.syncCollision(origin, player.eyeHeight(), STEP_HEIGHT);
     options.viewmodel.syncTransform();
@@ -146,6 +149,7 @@ export function createQuakeEntityActivationFlow(
     options.publishWorldChanged("level.complete", entity.index);
     options.transitionSerialIncrement();
     options.clearAttackInput();
+    options.clearWaterTint?.();
     clearLevelLoadTimer();
     options.viewmodel.clearFireAnimation();
     options.addBodyClasses("quake-level-complete");

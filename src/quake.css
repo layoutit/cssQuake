@@ -212,6 +212,32 @@ body.quake-menu-open #quake-hud {
 .quake-multiplayer-scoreboard-local td:first-child .quake-bitmap-text {
   filter: brightness(1.18) saturate(1.2) drop-shadow(1px 1px 0 #000000);
 }
+#quake-water-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateZ(0);
+  will-change: opacity;
+  contain: strict;
+  transition: opacity 90ms linear;
+}
+#quake-water-overlay[data-liquid="water"] {
+  background:
+    radial-gradient(ellipse at center, rgba(130, 80, 50, 0.34) 0%, rgba(112, 68, 42, 0.44) 60%, rgba(74, 44, 24, 0.56) 100%);
+}
+#quake-water-overlay[data-liquid="slime"] {
+  background:
+    radial-gradient(ellipse at center, rgba(0, 42, 8, 0.44) 0%, rgba(0, 32, 6, 0.54) 60%, rgba(0, 20, 4, 0.66) 100%);
+}
+#quake-water-overlay[data-liquid="lava"] {
+  background:
+    radial-gradient(ellipse at center, rgba(255, 80, 0, 0.44) 0%, rgba(232, 64, 0, 0.54) 60%, rgba(168, 32, 0, 0.66) 100%);
+}
+#quake-water-overlay.quake-water-overlay-active {
+  opacity: 1;
+}
 #quake-damage-overlay {
   position: absolute;
   inset: 0;
@@ -325,13 +351,17 @@ body.quake-menu-open #quake-hud {
 .quake-impact-particle-explosion-d {
   background: #29231f;
 }
+body.quake-loading #quake-water-overlay,
 body.quake-loading #quake-damage-overlay,
 body.quake-loading #quake-bonus-overlay,
 body.quake-loading #quake-impact-particles,
+body.quake-menu-open #quake-water-overlay,
 body.quake-menu-open #quake-damage-overlay,
 body.quake-menu-open #quake-bonus-overlay,
 body.quake-menu-open #quake-impact-particles,
+body.quake-dead #quake-water-overlay,
 body.quake-dead #quake-impact-particles,
+body.quake-level-complete #quake-water-overlay,
 body.quake-level-complete #quake-impact-particles,
 body.quake-menu-unlocked #quake-impact-particles {
   opacity: 0;
@@ -992,6 +1022,7 @@ body.quake-main-menu-pending #quake-main-menu {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  #quake-water-overlay,
   #quake-damage-overlay,
   #quake-bonus-overlay,
   .quake-main-menu-item,

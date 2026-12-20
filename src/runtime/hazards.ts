@@ -10,6 +10,10 @@ export type QuakeHazardKind = "trigger" | "slime" | "lava" | "fireball" | "drown
 export const QUAKE_DROWN_AIR_MS = 12_000;
 export const QUAKE_DROWN_DAMAGE_INTERVAL_MS = 1_000;
 export const QUAKE_DROWN_INITIAL_DAMAGE = 2;
+export const QUAKE_DROWN_GASP_THRESHOLD_MS = 9_000;
+
+export type QuakeWaterTintKind = "water" | "slime" | "lava";
+export type QuakeSurfaceGaspKind = "light" | "heavy";
 
 export interface QuakePlayerDrownState {
   airFinishedAt: number;
@@ -30,6 +34,7 @@ export interface QuakeHazardDamage {
   radsuitActive?: boolean;
 }
 
+export const QUAKE_CONTENTS_SOLID = -2;
 export const QUAKE_CONTENTS_WATER = -3;
 export const QUAKE_CONTENTS_SLIME = -4;
 export const QUAKE_CONTENTS_LAVA = -5;
@@ -165,6 +170,31 @@ export function quakePlayerWaterLevel(
   eyeHeight: number,
 ): number {
   return quakePlayerWaterState(contentsAt, origin, eyeHeight).waterLevel;
+}
+
+export function quakeWaterTintForContents(
+  contents: number | null | undefined,
+): QuakeWaterTintKind | null {
+  if (contents === QUAKE_CONTENTS_WATER) return "water";
+  if (contents === QUAKE_CONTENTS_SLIME) return "slime";
+  if (contents === QUAKE_CONTENTS_LAVA) return "lava";
+  return null;
+}
+
+export function quakeWaterTintForState(waterState: QuakePlayerWaterState): QuakeWaterTintKind | null {
+  if (waterState.waterLevel !== 3) return null;
+  return quakeWaterTintForContents(waterState.contents);
+}
+
+export function quakePlayerSurfaceGaspKind(
+  drownState: QuakePlayerDrownState | null,
+  now: number,
+): QuakeSurfaceGaspKind | null {
+  if (!drownState) return null;
+  // Quake 1.06 WaterMove: air_finished < time -> gasp2 (heavy); air_finished < time + 9 -> gasp1 (light).
+  if (drownState.airFinishedAt < now) return "heavy";
+  if (drownState.airFinishedAt < now + QUAKE_DROWN_GASP_THRESHOLD_MS) return "light";
+  return null;
 }
 
 export function quakeRadsuitProtectedContentsDamage(

@@ -25,6 +25,7 @@ export interface QuakePlayerLifecycleFlowOptions {
   clearPowerups(): void;
   clearText(): void;
   clearTextCenterPrint(): void;
+  clearWaterTint?(): void;
   clearWeaponViewPunch(syncCamera?: boolean): void;
   controls: QuakePlayerLifecycleControls;
   currentCollisionWorld(): unknown | null;
@@ -220,6 +221,7 @@ export function createQuakePlayerLifecycleFlow(
     options.clearMobileMoveInput();
     options.clearWeaponViewPunch();
     options.clearBonusOverlay();
+    options.clearWaterTint?.();
     options.trace("hud-death", { active: true });
     options.clearText();
     options.clearCrosshairHit();

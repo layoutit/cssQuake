@@ -14,6 +14,7 @@ import {
   QUAKE_CONTENTS_WATER,
   quakePlayerWaterState,
   type QuakeHazardDamage,
+  type QuakeHazardKind,
 } from "./hazards";
 import { markQuakeTrace } from "./debug/traceMarks";
 import {
@@ -34,9 +35,12 @@ import {
   QUAKE_PMOVE_FORWARD_SPEED,
   QUAKE_PMOVE_SIDE_SPEED,
   QUAKE_PMOVE_SPEED_KEY_MULTIPLIER,
+  QUAKE_PMOVE_WATERJUMP_VELOCITY,
+  checkQuakePlayerWaterJump,
   quakePlayerFallDamageFromVelocityZ,
   updateQuakePlayerPhysics,
   type QuakePlayerMoveCommand,
+  type QuakePlayerWaterJumpState,
   type QuakePlayerWaterMoveState,
 } from "./playerPhysics";
 
@@ -101,6 +105,8 @@ export const QUAKE_PLAYER_GIB_SOUND_PATHS = [
   "player/gib.wav",
   "player/udeath.wav",
 ] as const;
+
+export const QUAKE_PLAYER_WATER_DEATH_SOUND_PATH = "player/h2odeath.wav";
 
 export type QuakePlayerDeathRandomLabel =
   | "DeathSound"
@@ -175,6 +181,7 @@ export interface QuakePlayerControllerOptions {
   onHazardState: (kind: QuakeHazardDamage["kind"] | null) => void;
   onInventoryChanged: () => void;
   onRespawn: (scene: QuakeScene, origin: [number, number, number]) => void;
+  onWaterJump?: () => void;
   pointToPoly: (point: { x: number; y: number; z: number }) => Vec3;
   resolveShootablesCollision: (
     result: { origin: [number, number, number]; groundZ: number; grounded: boolean; touches?: QuakeTouchedTrigger[] },
@@ -213,6 +220,7 @@ export interface QuakePlayerController {
   resetForSceneDispose: () => void;
   restoreProgress: (snapshot: QuakePlayerProgressSnapshot) => void;
   respawn: () => void;
+  resumeMotion: () => void;
   snapshotProgress: () => QuakePlayerProgressSnapshot;
   spawn: (spawn: QuakeScene["spawn"]) => void;
   setAnalogMove: (x: number, y: number) => void;
@@ -227,10 +235,13 @@ export interface QuakePlayerController {
 
 export interface QuakePlayerDamageFeedback {
   amount: number;
+  kind?: QuakeHazardKind;
+  lethal?: boolean;
 }
 
 export interface QuakePlayerDamageContext {
   inflictorOrigin?: Vec3 | null;
+  kind?: QuakeHazardKind;
 }
 
 export interface QuakePlayerDeathRandomDraw {
@@ -334,6 +345,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
   let jumpReleased = true;
   let currentGrounded = true;
   let lastMoveWaterLevel = 0;
+  let waterJump: QuakePlayerWaterJumpState | null = null;
   let lastMoveStepDebug: Record<string, unknown> | null = null;
   const moveCommand: QuakePlayerMoveCommand = {
     forwardMove: 0,
@@ -456,6 +468,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     moveVelocity = [0, 0, 0];
     fallDamageVelocityZ = 0;
     lastMoveWaterLevel = 0;
+    waterJump = null;
     stopFalling();
     stopPush();
     stopDeathToss();
@@ -552,6 +565,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     currentCrouching = false;
     currentGrounded = true;
     lastMoveWaterLevel = 0;
+    waterJump = null;
     moveVelocity = [0, 0, 0];
     nextDamageAt = 0;
     lastGroundEntityIndex = null;
@@ -572,6 +586,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     currentEyeHeight = standingEyeHeight;
     currentCrouching = false;
     lastMoveWaterLevel = 0;
+    waterJump = null;
     currentGroundZ = collisionWorld?.floorAt(
       spawn.origin[0],
       spawn.origin[1],
@@ -596,6 +611,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     options.onHazardState(null);
     clearMoveInput();
     stopMoveFrame();
+    waterJump = null;
     moveVelocity = [0, 0, 0];
     stopFalling();
     stopPush();
@@ -621,6 +637,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
   const setDebugOrigin = (origin: [number, number, number]): void => {
     clearMoveInput();
     stopMoveFrame();
+    waterJump = null;
     moveVelocity = [0, 0, 0];
     stopFalling();
     stopPush();
@@ -629,6 +646,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
   };
 
   const setAuthoritativeOrigin = (origin: [number, number, number]): void => {
+    waterJump = null;
     moveVelocity = [0, 0, 0];
     stopFalling();
     stopPush();
@@ -715,8 +733,13 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     });
     options.onInventoryChanged();
     if (invulnerable) return false;
-    flashDamage({ amount: damage.rawDamage });
-    if (inventory.health > 0) return false;
+    const lethal = inventory.health <= 0;
+    flashDamage({
+      amount: damage.rawDamage,
+      ...(context.kind ? { kind: context.kind } : {}),
+      ...(lethal ? { lethal: true } : {}),
+    });
+    if (!lethal) return false;
     enterDeath();
     return true;
   };
@@ -762,10 +785,20 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
       : null;
     const tossVelocity = quakePlayerDeathTossVelocity(velocityBeforeDeath, tossRandom);
     const gibbed = health < -40;
-    const soundRandom = nextDeathRandom(gibbed ? "GibPlayer.sound" : "DeathSound");
-    const soundPath = gibbed
-      ? quakePlayerGibSoundPathFromRandom(soundRandom)
-      : quakePlayerDeathSoundPathFromRandom(soundRandom);
+    const deathWaterLevel = quakePlayerWaterState(
+      options.getCollisionWorld()?.contentsAt,
+      lastValidOrigin,
+      currentEyeHeight,
+    ).waterLevel;
+    const submergedDeath = !gibbed && deathWaterLevel === 3;
+    const soundRandom = submergedDeath
+      ? null
+      : nextDeathRandom(gibbed ? "GibPlayer.sound" : "DeathSound");
+    const soundPath = submergedDeath
+      ? QUAKE_PLAYER_WATER_DEATH_SOUND_PATH
+      : gibbed
+        ? quakePlayerGibSoundPathFromRandom(soundRandom as number)
+        : quakePlayerDeathSoundPathFromRandom(soundRandom as number);
     const animationRandom = gibbed ? null : nextDeathRandom("PlayerDie.animation");
     return {
       animationRandom,
@@ -799,6 +832,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     stopMoveFrame();
     stopFalling();
     stopPush();
+    waterJump = null;
     moveVelocity = [0, 0, 0];
     options.onHazardState(null);
     options.controls.update({ lookEnabled: false, moveEnabled: false, jumpEnabled: false, gravity: 0 });
@@ -828,6 +862,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     clearDamageFlash();
     clearMoveInput();
     stopMoveFrame();
+    waterJump = null;
     moveVelocity = [0, 0, 0];
     nextDamageAt = performance.now() + QUAKE_DAMAGE_INTERVAL_MS;
     stopFalling();
@@ -919,6 +954,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
 
   function hasMoveMotion(): boolean {
     return !currentGrounded ||
+      (waterJump !== null && waterJump.remainingSeconds > 0) ||
       moveVelocity[0] * moveVelocity[0] + moveVelocity[1] * moveVelocity[1] > PLAYER_MOVE_STOP_SPEED_SQ ||
       Math.abs(moveVelocity[2]) > PLAYER_MOVE_STOP_SPEED ||
       hasMoveInput();
@@ -977,19 +1013,42 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     currentGrounded = groundedForPhysics;
     const command = updateCurrentMoveCommand(waterMove.waterLevel ?? 0);
     jumpQueued = false;
+    if (
+      (waterMove.waterLevel ?? 0) === 2 &&
+      !waterJump &&
+      (command.forwardMove > COLLISION_EPSILON || (command.jump && command.forwardMove >= -COLLISION_EPSILON))
+    ) {
+      const nextWaterJump = checkQuakePlayerWaterJump({
+        contentsAt: collisionWorld.contentsAt,
+        eyeHeight: currentEyeHeight,
+        origin,
+        traceUse: collisionWorld.traceUse,
+        yawDegrees: command.yawDegrees,
+      });
+      if (nextWaterJump) {
+        waterJump = nextWaterJump;
+        moveVelocity[0] = nextWaterJump.moveDirX;
+        moveVelocity[1] = nextWaterJump.moveDirY;
+        moveVelocity[2] = QUAKE_PMOVE_WATERJUMP_VELOCITY;
+        currentGrounded = false;
+        options.onWaterJump?.();
+      }
+    }
     const frictionScale = groundedForPhysics
       ? quakePlayerEdgeFriction(collisionWorld, origin, currentEyeHeight, moveVelocity)
       : 1;
     const physicsGrounded = updateQuakePlayerPhysics(
       moveVelocity,
       command,
-      groundedForPhysics,
+      groundedForPhysics && !waterJump,
       dt,
       options.gravity,
       options.jumpVelocity,
       frictionScale,
       waterMove,
+      waterJump,
     );
+    if (waterJump && waterJump.remainingSeconds <= 0) waterJump = null;
     currentGrounded = physicsGrounded;
 
     const target: [number, number, number] = [
@@ -997,7 +1056,13 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
       origin[1] + moveVelocity[1] * dt,
       origin[2] + moveVelocity[2] * dt,
     ];
-    const collisionResolved = collisionWorld.resolve(target, origin, currentEyeHeight, currentGroundZ, !physicsGrounded);
+    const collisionResolved = collisionWorld.resolve(
+      target,
+      origin,
+      currentEyeHeight,
+      currentGroundZ,
+      !physicsGrounded,
+    );
     let resolved = resolveDynamicCollision(
       collisionWorld,
       collisionResolved,
@@ -1015,6 +1080,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
         touches: resolved.touches?.filter((touch) => touch.contact !== "floor"),
       };
     }
+    if (resolved.grounded) waterJump = null;
     moveStepDebug.commandJump = command.jump;
     moveStepDebug.collisionGrounded = collisionResolved.grounded;
     moveStepDebug.collisionZ = collisionResolved.origin[2];
@@ -1046,6 +1112,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
       moveVelocity[2] = 0;
     } else if (moveVelocity[2] > 0 && actualDeltaZ < intendedDeltaZ * 0.25) {
       moveVelocity[2] = 0;
+      waterJump = null;
     }
     if (!resolved.grounded) rememberFallDamageVelocity(moveVelocity[2]);
 
@@ -1231,7 +1298,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
       scheduleHazardTick(nextIntervalMs);
       return false;
     }
-    const died = applyDamage(hazard.amount);
+    const died = applyDamage(hazard.amount, { kind: hazard.kind });
     nextDamageAt = performance.now() + nextIntervalMs;
     if (!died) scheduleHazardTick(nextIntervalMs);
     return died;
@@ -1266,7 +1333,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
       }
       return false;
     }
-    const died = applyDamage(hazard.amount);
+    const died = applyDamage(hazard.amount, { kind: hazard.kind });
     if (!died && hasNextCheck) {
       scheduleDrownTick(nextCheckDelayMs);
     } else if (died) {
@@ -1281,6 +1348,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     options.onHazardState(null);
     clearMoveInput();
     stopMoveFrame();
+    waterJump = null;
     moveVelocity = [0, 0, 0];
     fallDamageVelocityZ = 0;
     stopFalling();
@@ -1302,6 +1370,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
       velocity[2] * scale,
     ];
     pushTime = 0;
+    waterJump = null;
     stopMoveFrame();
     stopFalling();
     syncingCollision = true;
@@ -1655,6 +1724,9 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     resetForSceneDispose,
     restoreProgress,
     respawn,
+    resumeMotion: () => {
+      if (!dead && !gameplayPaused() && hasMoveMotion()) scheduleMoveFrame();
+    },
     snapshotProgress,
     spawn,
     setAnalogMove,

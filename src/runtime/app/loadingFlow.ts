@@ -60,28 +60,32 @@ export interface QuakeLoadingFlow {
   clearDeathOverlay(): void;
   completeSceneReadiness<T>(
     modelPromise: Promise<T>,
-    mountModel: (modelPromise: Promise<T>) => Promise<void>,
+    mountModel: (modelPromise: Promise<T>, isStale?: () => boolean) => Promise<void>,
     progress?: QuakeLoadingProgressTracker,
+    isStale?: () => boolean,
   ): Promise<void>;
   createProgressTracker(status?: string): QuakeLoadingProgressTracker;
   handleGameplayStarted(started: boolean): void;
   hasDeathOverlay(): boolean;
   hidePersistedConsole(): void;
   isLoading(): boolean;
+  isStartupInFlight(): boolean;
   loadStartup(options: QuakeLoadingStartupOptions): Promise<void>;
   setAssetsRegenerating(message?: string): void;
   setError(error?: unknown): void;
   setLoading(active: boolean, status?: string, options?: { preserveConsole?: boolean }): void;
   showDeathOverlay(): void;
-  waitForReadiness(): Promise<QuakeLoadingReadinessSnapshot>;
+  waitForReadiness(isStale?: () => boolean): Promise<QuakeLoadingReadinessSnapshot>;
 }
 
 export interface QuakeLoadingStartupOptions {
   fetchManifest(): Promise<QuakeAssetManifest>;
+  hasPendingNavigation?(): boolean;
   initializedLine: string;
-  loadMap(mapName: string, options?: QuakeMapLoadOptions): Promise<void>;
+  loadMap(mapName: string, options?: QuakeMapLoadOptions): Promise<boolean | void>;
   loadPickupModels(progress?: QuakeLoadingProgressTracker): Promise<void>;
   loadProgramMetadata(progress?: QuakeLoadingProgressTracker): Promise<void>;
+  onStartupSettled?(): void;
   pakLine: string;
   preloadWeapon(progress?: QuakeLoadingProgressTracker): Promise<unknown>;
   routeFromLocation(): QuakeUrlRoute;
@@ -97,6 +101,7 @@ export interface QuakeLoadingStartupOptions {
 export function createQuakeLoadingFlow(options: QuakeLoadingFlowOptions): QuakeLoadingFlow {
   const dom = options.dom;
   let loading = options.initialLoading;
+  let startupInFlight = false;
   const loadingConsole = createQuakeLoadingConsole({
     overlay: dom.loadingOverlay,
     status: dom.loadingStatus,
@@ -117,49 +122,64 @@ export function createQuakeLoadingFlow(options: QuakeLoadingFlowOptions): QuakeL
     return loading;
   }
 
+  function isStartupInFlight(): boolean {
+    return startupInFlight;
+  }
+
   function createProgressTracker(status = "Loading"): QuakeLoadingProgressTracker {
     return loadingConsole.createProgressTracker(status);
   }
 
   async function loadStartup(startup: QuakeLoadingStartupOptions): Promise<void> {
-    const progress = createProgressTracker("Loading");
-    setLoading(true);
-    const completeManifestTask = progress.startTask("Manifest");
-    let hasPakAssets = false;
+    startupInFlight = true;
     try {
-      const manifest = await startup.fetchManifest();
-      startup.setAssetManifest(manifest);
-      hasPakAssets = manifest.maps.some((map) => map.pakPath);
+      const progress = createProgressTracker("Loading");
+      setLoading(true);
+      const completeManifestTask = progress.startTask("Manifest");
+      let hasPakAssets = false;
+      try {
+        const manifest = await startup.fetchManifest();
+        startup.setAssetManifest(manifest);
+        hasPakAssets = manifest.maps.some((map) => map.pakPath);
+      } finally {
+        completeManifestTask();
+      }
+      const startupRoute = startup.routeFromLocation();
+      const startMap = startupRoute.mapName;
+      if (!startup.sceneUrl(startMap)) throw new Error(`No prepared Quake start map registered for ${startMap}.`);
+      const programMetadataPromise = startup.loadProgramMetadata(progress);
+      const pickupModelsPromise = startup.loadPickupModels(progress);
+      const weaponPromise = startup.preloadWeapon(progress);
+      if (hasPakAssets) loadingConsole.queueLine(startup.pakLine);
+      await Promise.all([programMetadataPromise, pickupModelsPromise, weaponPromise]);
+      if (options.isDisposed() || startup.hasPendingNavigation?.()) return;
+      startup.setCurrentMapName(startMap);
+      startup.setMenuCurrentLevel(startMap);
+      const shouldPrimeInvalidMapFallback = startupRoute.mapParamPresent && !startupRoute.mapParamValid;
+      if (startup.routeIsDirect(startupRoute) || shouldPrimeInvalidMapFallback) {
+        const loaded = await startup.loadMap(startMap, {
+          urlMode: startup.routeIsDirect(startupRoute) && startup.routeShouldNormalize(startupRoute) ? "replace" : "none",
+          view: startup.routeIsDirect(startupRoute) ? startupRoute.view : null,
+        });
+        if (options.isDisposed() || loaded === false || startup.hasPendingNavigation?.()) return;
+        startup.syncRoutePresentation(startupRoute, { preferMenu: shouldPrimeInvalidMapFallback });
+        return;
+      }
+      loadingConsole.queueLine(startup.initializedLine);
+      await loadingConsole.waitForQueue();
+      if (options.isDisposed() || startup.hasPendingNavigation?.()) return;
+      setLoading(false);
+      if (options.isDisposed() || startup.hasPendingNavigation?.()) return;
+      startup.syncRoutePresentation(startupRoute);
     } finally {
-      completeManifestTask();
+      startupInFlight = false;
+      void Promise.resolve()
+        .then(() => undefined)
+        .then(() => undefined)
+        .then(() => {
+          if (!options.isDisposed()) startup.onStartupSettled?.();
+        });
     }
-    const startupRoute = startup.routeFromLocation();
-    const startMap = startupRoute.mapName;
-    if (!startup.sceneUrl(startMap)) throw new Error(`No prepared Quake start map registered for ${startMap}.`);
-    const programMetadataPromise = startup.loadProgramMetadata(progress);
-    const pickupModelsPromise = startup.loadPickupModels(progress);
-    const weaponPromise = startup.preloadWeapon(progress);
-    if (hasPakAssets) loadingConsole.queueLine(startup.pakLine);
-    await Promise.all([programMetadataPromise, pickupModelsPromise, weaponPromise]);
-    if (options.isDisposed()) return;
-    startup.setCurrentMapName(startMap);
-    startup.setMenuCurrentLevel(startMap);
-    const shouldPrimeInvalidMapFallback = startupRoute.mapParamPresent && !startupRoute.mapParamValid;
-    if (startup.routeIsDirect(startupRoute) || shouldPrimeInvalidMapFallback) {
-      await startup.loadMap(startMap, {
-        urlMode: startup.routeIsDirect(startupRoute) && startup.routeShouldNormalize(startupRoute) ? "replace" : "none",
-        view: startup.routeIsDirect(startupRoute) ? startupRoute.view : null,
-      });
-      if (options.isDisposed()) return;
-      startup.syncRoutePresentation(startupRoute, { preferMenu: shouldPrimeInvalidMapFallback });
-      return;
-    }
-    loadingConsole.queueLine(startup.initializedLine);
-    await loadingConsole.waitForQueue();
-    if (options.isDisposed()) return;
-    setLoading(false);
-    if (options.isDisposed()) return;
-    startup.syncRoutePresentation(startupRoute);
   }
 
   function handleGameplayStarted(started: boolean): void {
@@ -316,17 +336,20 @@ export function createQuakeLoadingFlow(options: QuakeLoadingFlowOptions): QuakeL
 
   async function completeSceneReadiness<T>(
     modelPromise: Promise<T>,
-    mountModel: (modelPromise: Promise<T>) => Promise<void>,
+    mountModel: (modelPromise: Promise<T>, isStale?: () => boolean) => Promise<void>,
     progress?: QuakeLoadingProgressTracker,
+    isStale?: () => boolean,
   ): Promise<void> {
-    await mountModel(modelPromise);
-    if (options.isDisposed()) return;
+    if (options.isDisposed() || isStale?.()) return;
+    await mountModel(modelPromise, isStale);
+    if (options.isDisposed() || isStale?.()) return;
     const completeReadinessTask = progress?.startTask("Rendered first frame");
-    const readiness = await waitForReadiness();
+    const readiness = await waitForReadiness(isStale);
+    if (options.isDisposed() || isStale?.()) return;
     completeReadinessTask?.();
     const completeFunReminderTask = progress?.startTask("Don't forget to have fun!");
     completeFunReminderTask?.();
-    if (options.isDisposed()) return;
+    if (options.isDisposed() || isStale?.()) return;
     options.trace("loading-ready", {
       map: options.currentMapName(),
       elapsedMs: readiness.elapsedMs,
@@ -342,7 +365,7 @@ export function createQuakeLoadingFlow(options: QuakeLoadingFlowOptions): QuakeL
     setLoading(false);
   }
 
-  async function waitForReadiness(): Promise<QuakeLoadingReadinessSnapshot> {
+  async function waitForReadiness(isStale?: () => boolean): Promise<QuakeLoadingReadinessSnapshot> {
     const startedAt = performance.now();
     let frames = 0;
     let maxFrameMs = 0;
@@ -353,7 +376,31 @@ export function createQuakeLoadingFlow(options: QuakeLoadingFlowOptions): QuakeL
     let stableFrames = 0;
 
     while (true) {
+      if (options.isDisposed() || isStale?.()) {
+        return loadingReadinessSnapshot({
+          elapsedMs: performance.now() - startedAt,
+          frames,
+          maxFrameMs,
+          maxIntervalMs,
+          maxPresentDelayMs,
+          slowFrames,
+          stableFrames,
+          timedOut: false,
+        });
+      }
       const frame = await waitForPresentedFrame();
+      if (options.isDisposed() || isStale?.()) {
+        return loadingReadinessSnapshot({
+          elapsedMs: performance.now() - startedAt,
+          frames,
+          maxFrameMs,
+          maxIntervalMs,
+          maxPresentDelayMs,
+          slowFrames,
+          stableFrames,
+          timedOut: false,
+        });
+      }
       frames++;
 
       const intervalMs = previousRafAt === null ? 0 : Math.max(0, frame.rafAt - previousRafAt);
@@ -419,6 +466,7 @@ export function createQuakeLoadingFlow(options: QuakeLoadingFlowOptions): QuakeL
     hasDeathOverlay,
     hidePersistedConsole,
     isLoading,
+    isStartupInFlight,
     loadStartup,
     setAssetsRegenerating,
     setError,

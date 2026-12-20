@@ -81,7 +81,7 @@ export interface QuakeSceneMountFlow {
   entitiesForIndexes(indexes: readonly number[]): QuakeEntity[];
   isPointInPlayerView(point: Vec3, minDot: number): boolean;
   lineOfSight(start: Vec3, end: Vec3): boolean;
-  mountScene(scene: QuakeScene): void;
+  mountScene(scene: QuakeScene, onBeforeMount?: () => void): void;
   playerViewDot(point: Vec3): number;
   resetDrownState(): void;
   resetWaterTransition(): void;
@@ -151,33 +151,39 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
     options.state.setTransitionSerial(0);
   }
 
-  function mountScene(scene: QuakeScene): void {
-    disposeCurrentScene();
-    setCurrentScene(scene);
-    clearSkyBackground();
+  function mountScene(scene: QuakeScene, onBeforeMount?: () => void): void {
     const collisionWorld = scene.collision ? buildQuakeClipCollisionWorld(scene.collision) : null;
-    setCollisionWorld(collisionWorld);
     if (!collisionWorld) throw new Error(`Prepared Quake scene ${scene.label} is missing collision data.`);
-    options.world.mount(scene);
-    setupEntityActions(scene);
-    const runtime = scene.entityManifest.runtime;
-    options.audio.syncAmbientEntities(entitiesForIndexes(runtime.ambientEntityIndexes));
-    options.setCamera(scene.spawn);
-    options.shootables.spawn(shootableRuntimeEntities(runtime), options.currentModelLibrary(), options.currentProgramMetadata());
-    setupMonsterJumpTriggers(scene);
-    options.player.resetInventory();
-    const origin = options.player.currentOrigin();
-    options.shootables.syncVisibility(origin, true);
-    options.pickups.spawn(entitiesForIndexes(runtime.pickupEntityIndexes), options.currentModelLibrary(), origin);
-    const triggers = syncTouchedTriggers(origin);
-    syncHazards(origin, triggers);
-    options.pickups.syncCollision(origin, options.player.eyeHeight(), STEP_HEIGHT);
-    options.viewmodel.syncTransform();
-    options.world.syncVisibility(true);
-    options.syncCrosshairTarget();
-    void options.world.schedulePresentationResync();
-    options.focusCurrentMenu();
-    options.afterMountScene();
+    disposeCurrentScene();
+    onBeforeMount?.();
+    try {
+      setCurrentScene(scene);
+      clearSkyBackground();
+      setCollisionWorld(collisionWorld);
+      options.world.mount(scene);
+      setupEntityActions(scene);
+      const runtime = scene.entityManifest.runtime;
+      options.audio.syncAmbientEntities(entitiesForIndexes(runtime.ambientEntityIndexes));
+      options.setCamera(scene.spawn);
+      options.shootables.spawn(shootableRuntimeEntities(runtime), options.currentModelLibrary(), options.currentProgramMetadata());
+      setupMonsterJumpTriggers(scene);
+      options.player.resetInventory();
+      const origin = options.player.currentOrigin();
+      options.shootables.syncVisibility(origin, true);
+      options.pickups.spawn(entitiesForIndexes(runtime.pickupEntityIndexes), options.currentModelLibrary(), origin);
+      const triggers = syncTouchedTriggers(origin);
+      syncHazards(origin, triggers);
+      options.pickups.syncCollision(origin, options.player.eyeHeight(), STEP_HEIGHT);
+      options.viewmodel.syncTransform();
+      options.world.syncVisibility(true);
+      options.syncCrosshairTarget();
+      void options.world.schedulePresentationResync();
+      options.focusCurrentMenu();
+      options.afterMountScene();
+    } catch (error) {
+      disposeCurrentScene();
+      throw error;
+    }
   }
 
   function respawnScene(scene: QuakeScene, previousOrigin: [number, number, number]): void {

@@ -47,17 +47,24 @@ export interface QuakeMapLoadOptions {
 }
 
 export interface QuakeAppMapLoader<TView> {
-  loadMap(mapName: string, options?: QuakeMapLoadOptions): Promise<void>;
+  isLoadInFlight(): boolean;
+  loadMap(mapName: string, options?: QuakeMapLoadOptions): Promise<boolean>;
 }
 
 export interface QuakeAppMapLoaderOptions<TView, TWeapon = unknown> {
-  completeSceneReadiness(weaponPromise: Promise<TWeapon>, progress: QuakeLoadingProgressTracker): Promise<void>;
+  completeSceneReadiness(
+    weaponPromise: Promise<TWeapon>,
+    progress: QuakeLoadingProgressTracker,
+    isStale?: () => boolean,
+  ): Promise<void>;
   createProgressTracker(status: string): QuakeLoadingProgressTracker;
   fetchScene(url: string, mapName: string, progress: QuakeLoadingProgressTracker): Promise<QuakeScene>;
+  hasPendingNavigation?(): boolean;
   isDisposed(): boolean;
   mapLoadView(options: QuakeMapLoadOptions): TView | null;
-  mountScene(scene: QuakeScene): void;
+  mountScene(scene: QuakeScene, onBeforeMount?: () => void): void;
   onCurrentMapChange(mapName: string): void;
+  onLoadSettled?(): void;
   preloadMapAssets(mapName: string, progress: QuakeLoadingProgressTracker): Promise<void>;
   preloadSceneAssets(scene: QuakeScene, progress: QuakeLoadingProgressTracker): Promise<void>;
   preloadWeapon(progress: QuakeLoadingProgressTracker): Promise<TWeapon>;
@@ -207,11 +214,21 @@ export async function fetchQuakeScene(
   const worldStatus = mapName ? `World ${mapName.toLowerCase()}.bsp` : "World BSP";
   const worldProgress = quakeLoadingProgressGroup(progress, worldStatus);
   const completeSceneTask = progress?.startTask(worldStatus);
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Could not load ${url}.`);
-  const prepared = await response.json() as QuakePreparedScene;
-  if (mapName && !prepared.renderBundle) {
-    throw new Error(`Prepared Quake map ${mapName.toUpperCase()} is missing its render bundle.`);
+  let prepared: QuakePreparedScene;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Could not load ${url}.`);
+    try {
+      prepared = await response.json() as QuakePreparedScene;
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new QuakeAssetsRegeneratingError();
+      throw error;
+    }
+    if (mapName && !prepared.renderBundle) {
+      throw new Error(`Prepared Quake map ${mapName.toUpperCase()} is missing its render bundle.`);
+    }
+  } finally {
+    completeSceneTask?.();
   }
   const renderBundlePreloads = [
     ...(prepared.renderBundle
@@ -224,7 +241,6 @@ export async function fetchQuakeScene(
       ? [preloadQuakeRenderBundleAssets(prepared.lightstyleRenderBundle, worldProgress, { preloadImages: false })]
       : []),
   ];
-  completeSceneTask?.();
   await Promise.all(renderBundlePreloads);
   return createQuakeSceneFromPreparedScene(prepared);
 }
@@ -232,35 +248,98 @@ export async function fetchQuakeScene(
 export function createQuakeAppMapLoader<TView, TWeapon = unknown>(
   options: QuakeAppMapLoaderOptions<TView, TWeapon>,
 ): QuakeAppMapLoader<TView> {
+  let loadGeneration = 0;
+  let activeLoadGeneration: number | null = null;
+
   return {
-    async loadMap(mapName: string, loadOptions: QuakeMapLoadOptions = {}): Promise<void> {
+    isLoadInFlight(): boolean {
+      return activeLoadGeneration !== null;
+    },
+
+    async loadMap(mapName: string, loadOptions: QuakeMapLoadOptions = {}): Promise<boolean> {
       const nextMapName = mapName.trim().toLowerCase();
       const url = options.sceneUrl(nextMapName);
       if (!url) throw new Error(`No prepared Quake map registered for ${nextMapName}.`);
+      const generation = ++loadGeneration;
+      activeLoadGeneration = generation;
+      const isStale = (): boolean => options.isDisposed() || generation !== loadGeneration;
       const loadingStatus = loadOptions.loadingStatus ?? `World ${nextMapName}.bsp`;
-      const progress = options.createProgressTracker(loadingStatus);
+      const rawProgress = options.createProgressTracker(loadingStatus);
+      const progress: QuakeLoadingProgressTracker = {
+        setStatus(status: string): void {
+          if (!isStale()) rawProgress.setStatus(status);
+        },
+        startTask(label?: string): () => void {
+          if (isStale()) return () => undefined;
+          const finish = rawProgress.startTask(label);
+          let completed = false;
+          return () => {
+            if (completed || isStale()) return;
+            completed = true;
+            finish();
+          };
+        },
+      };
       options.setLoading(true, loadingStatus, { preserveConsole: loadOptions.preserveLoadingConsole });
+      let weaponPromise: Promise<TWeapon> | null = null;
+      let shouldFlushPending = false;
       try {
         const scenePromise = options.fetchScene(url, nextMapName, progress);
-        const weaponPromise = options.preloadWeapon(progress);
+        weaponPromise = options.preloadWeapon(progress);
+        // Prevent unhandled rejections if this load is superseded or fails before readiness awaits weaponPromise.
+        weaponPromise.catch(() => undefined);
         const scene = await scenePromise;
-        if (options.isDisposed()) return;
+        if (isStale()) return false;
         await options.preloadSceneAssets(scene, progress);
+        if (isStale()) return false;
         await options.preloadMapAssets(nextMapName, progress);
-        if (options.isDisposed()) return;
-        options.onCurrentMapChange(nextMapName);
-        options.mountScene(scene);
+        if (isStale()) return false;
+        if (options.hasPendingNavigation?.()) {
+          options.setLoading(false);
+          shouldFlushPending = true;
+          return false;
+        }
+        options.mountScene(scene, () => options.onCurrentMapChange(nextMapName));
+        if (isStale()) return false;
+        if (options.hasPendingNavigation?.()) {
+          options.setLoading(false);
+          shouldFlushPending = true;
+          return false;
+        }
         const routeView = options.mapLoadView(loadOptions);
         if (routeView) options.syncUrlView(routeView);
         options.updateUrl(nextMapName, loadOptions.urlMode ?? "push", routeView);
-        if (options.isDisposed()) return;
-        await options.completeSceneReadiness(weaponPromise, progress);
-        if (options.isDisposed()) return;
+        if (isStale()) return false;
+        await options.completeSceneReadiness(weaponPromise, progress, isStale);
+        if (isStale()) return false;
+        if (options.hasPendingNavigation?.()) {
+          options.setLoading(false);
+          shouldFlushPending = true;
+          return false;
+        }
         if (loadOptions.resumeGameplay) options.resumeGameplayAfterMapLoad();
         options.setGameplayStarted(true);
+        return true;
       } catch (error) {
-        if (!options.isDisposed()) options.setLoading(false);
+        if (isStale()) return false;
+        options.setLoading(false);
+        if (options.hasPendingNavigation?.()) {
+          shouldFlushPending = true;
+          return false;
+        }
         throw error;
+      } finally {
+        if (activeLoadGeneration === generation) {
+          activeLoadGeneration = null;
+        }
+        if (!isStale()) {
+          void Promise.resolve()
+            .then(() => undefined)
+            .then(() => undefined)
+            .then(() => {
+              if (!isStale()) options.onLoadSettled?.();
+            });
+        }
       }
     },
   };

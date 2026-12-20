@@ -13,7 +13,7 @@ import {
 } from "../pickups";
 import { preloadQuakeRenderBundleAssets } from "../renderBundleMesh";
 import { quakeShootableModelPath } from "../shootables";
-import type { QuakeAssetManifest } from "./session";
+import { QuakeAssetsRegeneratingError, type QuakeAssetManifest } from "./session";
 
 export interface QuakeAssetWarmupFlowOptions {
   assetManifest(): QuakeAssetManifest;
@@ -47,26 +47,44 @@ export function createQuakeAssetWarmupFlow(options: QuakeAssetWarmupFlowOptions)
 
   async function loadPickupModels(progress?: QuakeLoadingProgressTracker): Promise<void> {
     const completePickupTask = progress?.startTask("Pickup definitions");
-    const url = options.assetManifest().assets.pickupModelsUrl;
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Could not load ${url}.`);
-    const library = await response.json() as QuakePickupModelLibrary;
-    if (options.isDisposed()) return;
-    currentModelLibrary = library;
-    options.onPickupModelLibrary(library);
-    completePickupTask?.();
+    try {
+      const url = options.assetManifest().assets.pickupModelsUrl;
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Could not load ${url}.`);
+      let library: QuakePickupModelLibrary;
+      try {
+        library = await response.json() as QuakePickupModelLibrary;
+      } catch (error) {
+        if (error instanceof SyntaxError) throw new QuakeAssetsRegeneratingError();
+        throw error;
+      }
+      if (options.isDisposed()) return;
+      currentModelLibrary = library;
+      options.onPickupModelLibrary(library);
+    } finally {
+      completePickupTask?.();
+    }
   }
 
   async function loadProgramMetadata(progress?: QuakeLoadingProgressTracker): Promise<void> {
     const completeMetadataTask = progress?.startTask("Game logic");
-    const url = options.assetManifest().assets.programMetadataUrl;
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Could not load ${url}.`);
-    const metadata = await response.json() as QuakeProgramMetadata;
-    if (options.isDisposed()) return;
-    currentProgramMetadata = metadata;
-    options.onProgramMetadata(metadata);
-    completeMetadataTask?.();
+    try {
+      const url = options.assetManifest().assets.programMetadataUrl;
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Could not load ${url}.`);
+      let metadata: QuakeProgramMetadata;
+      try {
+        metadata = await response.json() as QuakeProgramMetadata;
+      } catch (error) {
+        if (error instanceof SyntaxError) throw new QuakeAssetsRegeneratingError();
+        throw error;
+      }
+      if (options.isDisposed()) return;
+      currentProgramMetadata = metadata;
+      options.onProgramMetadata(metadata);
+    } finally {
+      completeMetadataTask?.();
+    }
   }
 
   async function preloadMapModelAssets(

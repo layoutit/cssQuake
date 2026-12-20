@@ -15,31 +15,60 @@ export function createQuakeSoundManifestFlow(
   options: QuakeSoundManifestFlowOptions,
 ): QuakeSoundManifestFlow {
   let soundManifestPromise: Promise<void> | null = null;
+  let inFlightUrl: string | null = null;
+  let loadedUrl: string | null = null;
+  let requestGeneration = 0;
 
   function ensureLoaded(): Promise<void> {
-    soundManifestPromise ??= loadSoundManifest();
-    return soundManifestPromise;
+    if (options.isDisposed()) return Promise.resolve();
+    const url = options.assetManifest().assets.soundManifestUrl ?? null;
+    if (!url) {
+      requestGeneration += 1;
+      soundManifestPromise = null;
+      inFlightUrl = null;
+      loadedUrl = null;
+      options.audio.setManifest(null);
+      return Promise.resolve();
+    }
+    if (loadedUrl === url) return Promise.resolve();
+    if (soundManifestPromise && inFlightUrl === url) return soundManifestPromise;
+    const generation = ++requestGeneration;
+    inFlightUrl = url;
+    const activePromise = loadSoundManifest(url, generation).finally(() => {
+      if (soundManifestPromise === activePromise) {
+        soundManifestPromise = null;
+        inFlightUrl = null;
+      }
+    });
+    soundManifestPromise = activePromise;
+    return activePromise;
   }
 
-  async function loadSoundManifest(): Promise<void> {
-    const url = options.assetManifest().assets.soundManifestUrl;
-    if (!url) {
-      options.audio.setManifest(null);
-      return;
-    }
+  async function loadSoundManifest(url: string, generation: number): Promise<void> {
+    const isCurrent = (): boolean =>
+      !options.isDisposed() &&
+      generation === requestGeneration &&
+      options.assetManifest().assets.soundManifestUrl === url;
     try {
       const response = await fetch(url);
       if (response.status === 404) {
-        options.audio.setManifest(null);
+        if (isCurrent()) {
+          loadedUrl = null;
+          options.audio.setManifest(null);
+        }
         return;
       }
       if (!response.ok) throw new Error(`Could not load ${url}.`);
       const manifest = normalizeQuakeSoundManifest(await response.json());
-      if (options.isDisposed()) return;
+      if (!isCurrent()) return;
+      loadedUrl = url;
       options.audio.setManifest(manifest);
     } catch (error) {
       console.warn(error);
-      options.audio.setManifest(null);
+      if (isCurrent()) {
+        loadedUrl = null;
+        options.audio.setManifest(null);
+      }
     }
   }
 

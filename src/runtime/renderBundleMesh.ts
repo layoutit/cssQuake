@@ -52,6 +52,7 @@ const renderBundleElementRootVarNames = new WeakMap<HTMLElement, Set<string>>();
 const renderBundleStyleCache = new Map<string, HTMLStyleElement | HTMLLinkElement>();
 const renderBundleStyleLoadPromises = new Map<string, Promise<void>>();
 const renderBundleLoadedStyles = new WeakSet<HTMLLinkElement>();
+const renderBundleFailedStyles = new WeakSet<HTMLLinkElement>();
 const renderBundleLeafFrameStylesLoadPromises = new Map<string, Promise<QuakeRenderBundleLeafFrameStylesFile>>();
 const renderBundleDebugOutlinePreloads = new WeakMap<QuakePreparedRenderBundle, Promise<void>>();
 const renderBundleDebugTransparentOutlinePreloads = new WeakMap<QuakePreparedRenderBundle, Promise<void>>();
@@ -68,7 +69,7 @@ const renderBundleFrameSetStyleOptimizationCache = new WeakMap<
   QuakeRenderBundleFrameSetStyleOptimization
 >();
 const renderBundleAssetPreloads = new Map<string, {
-  image: HTMLImageElement;
+  image: HTMLImageElement | null;
   promise: Promise<void>;
 }>();
 const QUAKE_DEBUG_POLY_ID_ATTR = "data-qpid";
@@ -685,11 +686,32 @@ function ensureQuakeRenderBundleStyles(
   const key = quakeRenderBundleStyleKey(renderBundle);
   if (!key) return null;
   const existing = renderBundleStyleCache.get(key);
-  if (existing?.isConnected) return existing;
+  if (existing?.isConnected && !(existing instanceof HTMLLinkElement && renderBundleFailedStyles.has(existing))) {
+    return existing;
+  }
+  if (existing && renderBundleStyleCache.get(key) === existing) {
+    renderBundleStyleCache.delete(key);
+  }
   if (renderBundle.styleUrl) {
     const link = document.createElement("link");
     link.rel = "stylesheet";
     link.href = resolveQuakeAssetUrl(renderBundle.styleUrl);
+    const onLoad = () => {
+      renderBundleLoadedStyles.add(link);
+      link.removeEventListener("load", onLoad);
+      link.removeEventListener("error", onError);
+    };
+    const onError = () => {
+      renderBundleFailedStyles.add(link);
+      link.removeEventListener("load", onLoad);
+      link.removeEventListener("error", onError);
+      if (renderBundleStyleCache.get(key) === link) {
+        renderBundleStyleCache.delete(key);
+      }
+      link.remove();
+    };
+    link.addEventListener("load", onLoad);
+    link.addEventListener("error", onError);
     document.head.append(link);
     renderBundleStyleCache.set(key, link);
     return link;
@@ -707,6 +729,7 @@ export async function preloadQuakeRenderBundleAssets(
   progress?: QuakeRenderBundlePreloadProgress,
   options: QuakeRenderBundlePreloadOptions = {},
 ): Promise<void> {
+  quakeRenderBundleTemplate(renderBundle);
   const leafFrameStylesUrl = resolveQuakeAssetUrl(renderBundle.leafFrameStylesUrl);
   const setupTasks: Promise<unknown>[] = [];
   if (leafFrameStylesUrl && !renderBundle.leafFrameStyles?.length) {
@@ -715,7 +738,6 @@ export async function preloadQuakeRenderBundleAssets(
       : progress?.startTask();
     setupTasks.push(loadQuakeRenderBundleLeafFrameStyles(renderBundle).finally(() => complete?.()));
   }
-  quakeRenderBundleTemplate(renderBundle);
   const styleKey = quakeRenderBundleStyleKey(renderBundle);
   if (styleKey) {
     const complete = renderBundle.styleUrl && !renderBundleStyleLoadPromises.has(styleKey)
@@ -727,7 +749,7 @@ export async function preloadQuakeRenderBundleAssets(
   if (options.preloadImages === false) return;
   const urls = quakeRenderBundlePreloadAssetUrls(renderBundle);
   if (!urls.length) return;
-  const hasUncachedAsset = urls.some((url) => !renderBundleAssetPreloads.has(url));
+  const hasUncachedAsset = urls.some((url) => !renderBundleAssetPreloads.has(resolveQuakeAssetUrl(url)));
   const complete = hasUncachedAsset ? progress?.startTask(QUAKE_RENDER_BUNDLE_TEXTURE_PRELOAD_STATUS) : null;
   try {
     await preloadQuakeRenderBundleAssetUrls(urls);
@@ -743,7 +765,7 @@ export async function preloadQuakeRenderBundleFloorAssets(
 ): Promise<void> {
   const urls = quakeRenderBundleFloorAssetUrls(renderBundle, mapName);
   if (!urls.length) return;
-  const hasUncachedAsset = urls.some((url) => !renderBundleAssetPreloads.has(url));
+  const hasUncachedAsset = urls.some((url) => !renderBundleAssetPreloads.has(resolveQuakeAssetUrl(url)));
   const complete = hasUncachedAsset ? progress?.startTask(QUAKE_RENDER_BUNDLE_FLOOR_TEXTURE_PRELOAD_STATUS) : null;
   try {
     await preloadQuakeRenderBundleAssetUrls(urls);
@@ -1354,21 +1376,50 @@ function preloadQuakeRenderBundleStyle(renderBundle: QuakePreparedRenderBundle):
   if (existing) return existing;
   const element = ensureQuakeRenderBundleStyles(renderBundle, document);
   if (!(element instanceof HTMLLinkElement)) return Promise.resolve();
+  if (renderBundleFailedStyles.has(element)) {
+    if (renderBundleStyleCache.get(key) === element) {
+      renderBundleStyleCache.delete(key);
+    }
+    element.remove();
+    return Promise.resolve();
+  }
+  let failed = false;
+  let promiseRef: Promise<void> | null = null;
   const promise = new Promise<void>((resolve) => {
     if (renderBundleLoadedStyles.has(element) || element.sheet) {
+      renderBundleLoadedStyles.add(element);
       resolve();
       return;
     }
-    const done = () => {
+    const cleanup = () => {
+      element.removeEventListener("load", onLoad);
+      element.removeEventListener("error", onError);
+    };
+    const onLoad = () => {
       renderBundleLoadedStyles.add(element);
-      element.removeEventListener("load", done);
-      element.removeEventListener("error", done);
+      cleanup();
       resolve();
     };
-    element.addEventListener("load", done);
-    element.addEventListener("error", done);
+    const onError = () => {
+      failed = true;
+      renderBundleFailedStyles.add(element);
+      cleanup();
+      if (promiseRef && renderBundleStyleLoadPromises.get(key) === promiseRef) {
+        renderBundleStyleLoadPromises.delete(key);
+      }
+      if (renderBundleStyleCache.get(key) === element) {
+        renderBundleStyleCache.delete(key);
+      }
+      element.remove();
+      resolve();
+    };
+    element.addEventListener("load", onLoad);
+    element.addEventListener("error", onError);
   });
-  renderBundleStyleLoadPromises.set(key, promise);
+  promiseRef = promise;
+  if (!failed) {
+    renderBundleStyleLoadPromises.set(key, promise);
+  }
   return promise;
 }
 
@@ -1377,20 +1428,36 @@ async function loadQuakeRenderBundleLeafFrameStyles(renderBundle: QuakePreparedR
   if (!url || renderBundle.leafFrameStyles?.length) return;
   let promise = renderBundleLeafFrameStylesLoadPromises.get(url);
   if (!promise) {
-    promise = fetch(url)
+    const created = fetch(url)
       .then((response) => {
         if (!response.ok) throw new Error(`Could not load ${url}.`);
         return response.json() as Promise<QuakeRenderBundleLeafFrameStylesFile>;
+      })
+      .then((file) => {
+        if (file?.version !== 3) {
+          throw new Error(`Unsupported Quake render bundle frame styles version ${String(file?.version)} in ${url}.`);
+        }
+        if (!Array.isArray(file.frames)) {
+          throw new Error(`Invalid Quake render bundle frame styles payload in ${url}.`);
+        }
+        return file;
+      })
+      .catch((error) => {
+        if (renderBundleLeafFrameStylesLoadPromises.get(url) === created) {
+          renderBundleLeafFrameStylesLoadPromises.delete(url);
+        }
+        throw error;
       });
+    promise = created;
     renderBundleLeafFrameStylesLoadPromises.set(url, promise);
   }
   const file = await promise;
-  if (file.version !== 3) {
-    throw new Error(`Unsupported Quake render bundle frame styles version ${String(file.version)} in ${url}.`);
-  }
   const frameIndex = renderBundle.leafFrameStylesIndex ?? 0;
   const frameStyles = file.frames[frameIndex];
   if (!frameStyles) {
+    if (renderBundleLeafFrameStylesLoadPromises.get(url) === promise) {
+      renderBundleLeafFrameStylesLoadPromises.delete(url);
+    }
     throw new Error(`Quake render bundle frame styles missing frame ${frameIndex} in ${url}.`);
   }
   renderBundle.leafFrameStyles = hydrateQuakePackedRenderBundleLeafFrameStyles(file.frames, frameIndex);
@@ -1856,13 +1923,33 @@ function preloadQuakeRenderBundleAsset(url: string): Promise<void> {
   image.decoding = "async";
   image.loading = "eager";
   (image as HTMLImageElement & { fetchPriority?: "low" | "high" | "auto" }).fetchPriority = "high";
+  const entry: { image: HTMLImageElement | null; promise: Promise<void> } = {
+    image,
+    promise: Promise.resolve(),
+  };
   const promise = new Promise<void>((resolve) => {
     image.onload = () => {
-      void image.decode().catch(() => undefined).finally(resolve);
+      void image.decode()
+        .catch(() => {
+          if (renderBundleAssetPreloads.get(resolvedUrl) === entry) {
+            renderBundleAssetPreloads.delete(resolvedUrl);
+          }
+        })
+        .finally(() => {
+          entry.image = null;
+          resolve();
+        });
     };
-    image.onerror = () => resolve();
+    image.onerror = () => {
+      entry.image = null;
+      if (renderBundleAssetPreloads.get(resolvedUrl) === entry) {
+        renderBundleAssetPreloads.delete(resolvedUrl);
+      }
+      resolve();
+    };
   });
-  renderBundleAssetPreloads.set(resolvedUrl, { image, promise });
+  entry.promise = promise;
+  renderBundleAssetPreloads.set(resolvedUrl, entry);
   image.src = resolvedUrl;
   return promise;
 }

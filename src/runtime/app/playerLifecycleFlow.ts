@@ -1,4 +1,5 @@
 import type { QuakeScene } from "../../types/quake";
+import { QUAKE_SINGLE_PLAYER_SKILL } from "../constants";
 import type { QuakePlayerController, QuakePlayerDeathDetails, QuakePlayerDeathResult } from "../player";
 import type { QuakeMapLoadOptions } from "./session";
 
@@ -42,6 +43,7 @@ export interface QuakePlayerLifecycleFlowOptions {
   isMenuPanelOpen(): boolean;
   jumpVelocity: number;
   loadMap(mapName: string, options?: QuakeMapLoadOptions): Promise<boolean | void>;
+  onResetCampaign?(): void;
   player(): Pick<QuakePlayerController, "respawn"> & Partial<Pick<QuakePlayerController, "resetInventory">>;
   playDeathSound?: (soundPath: string) => boolean;
   pointerTrace(kind: string, details: Record<string, unknown>): void;
@@ -126,6 +128,7 @@ export function createQuakePlayerLifecycleFlow(
   function respawnFromFlyMode(): boolean {
     if (!options.currentResult() || options.appLoading()) return false;
     options.clearMegahealthRot();
+    options.clearPowerups();
     options.player().respawn();
     return true;
   }
@@ -283,15 +286,22 @@ export function createQuakePlayerLifecycleFlow(
         carryoverInventory: null,
         loadingStatus: `World ${startMap}.bsp`,
         preserveLoadingConsole: true,
+        serverflags: 0,
+        skill: QUAKE_SINGLE_PLAYER_SKILL,
         urlMode: "push",
       });
       return loaded !== false;
     }
+    options.onResetCampaign?.();
     options.clearMegahealthRot();
     options.clearPowerups();
     options.clearMoveInput();
     options.clearAttackInput();
+    options.clearCrouchInput();
     options.clearMobileMoveInput();
+    options.clearDebugFlyInput();
+    options.viewmodel.clearFireAnimation();
+    options.clearCrosshairTarget();
     clearLevelComplete();
     options.player().resetInventory?.(null);
     options.player().respawn();

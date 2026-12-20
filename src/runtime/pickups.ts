@@ -1020,7 +1020,15 @@ export function quakePickupMessageForEntity(
   entity: QuakeEntity,
   gameLogic: QuakeGameLogicFacts | null = null,
 ): string | undefined {
-  return quakeGameLogicResolvedPickupFact(gameLogic, entity.index)?.feedback?.message;
+  const message = quakeGameLogicResolvedPickupFact(gameLogic, entity.index)?.feedback?.message;
+  if (message) return message;
+  if (entity.classname === "item_sigil") return "You got the rune!";
+  return undefined;
+}
+
+export function quakePickupSigilFlagForEntity(entity: QuakeEntity): number {
+  if (entity.classname !== "item_sigil") return 0;
+  return quakeEntitySpawnflags(entity) & 15;
 }
 
 export function quakePickupFiresTargetsForEntity(
@@ -1054,6 +1062,9 @@ export function quakeCanPickupForInventory(
     return inventory.armorType * inventory.armor < replacementScore;
   }
   if (quakePickupPowerupBehaviorForEntity(entity, gameLogic)) {
+    return inventory.health > 0;
+  }
+  if (entity.classname === "item_sigil") {
     return inventory.health > 0;
   }
   const key = quakePickupKeyBehaviorForEntity(entity, gameLogic);

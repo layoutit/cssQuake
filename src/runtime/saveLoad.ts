@@ -26,6 +26,8 @@ export interface CssQuakeSaveSlotV1 {
   version: typeof CSSQUAKE_SAVE_SLOT_VERSION;
   savedAt: number;
   mapName: string;
+  skill?: number;
+  serverflags?: number;
   view: CssQuakeProgressViewSnapshot;
   damageableBrushes?: CssQuakeDamageableBrushProgressSnapshot;
   player: QuakePlayerProgressSnapshot;

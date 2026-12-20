@@ -1,3 +1,4 @@
+import { QUAKE_SINGLE_PLAYER_SKILL } from "../constants";
 import {
   createCssQuakeSaveSlot as createCssQuakeSaveSlotV1,
   readCssQuakeSaveSlot,
@@ -32,6 +33,8 @@ export interface CssQuakeSaveSessionOptions {
   clearWeaponViewPunch(): void;
   currentMapName(): string;
   currentOrigin(): [number, number, number];
+  currentServerFlags?(): number;
+  currentSkill?(): number;
   hasCurrentScene(mapName?: string): boolean;
   loadMap(mapName: string, options?: QuakeMapLoadOptions): Promise<boolean | void>;
   mapExists(mapName: string): boolean;
@@ -45,7 +48,9 @@ export interface CssQuakeSaveSessionOptions {
   restoreMovers(snapshot: CssQuakeSaveSlotV1["movers"]): void;
   restorePickups(snapshot: CssQuakeSaveSlotV1["pickups"]): void;
   restorePlayer(snapshot: CssQuakeSaveSlotV1["player"]): void;
+  restoreServerFlags?(serverflags: number): void;
   restoreShootables(snapshot: CssQuakeSaveSlotV1["shootables"]): void;
+  restoreSkill?(skill: number): void;
   restoreTargets(snapshot: CssQuakeSaveSlotV1["targets"]): void;
   setGameplayStarted(started: boolean): void;
   snapshotDamageableBrushes(): CssQuakeSaveSlotInput["damageableBrushes"];
@@ -81,6 +86,8 @@ export function createCssQuakeSaveSession(options: CssQuakeSaveSessionOptions): 
     const view = options.activeWeaponView();
     return createCssQuakeSaveSlotV1({
       mapName: options.currentMapName(),
+      ...(options.currentSkill ? { skill: normalizeSavedSkill(options.currentSkill()) } : {}),
+      ...(options.currentServerFlags ? { serverflags: normalizeSavedServerFlags(options.currentServerFlags()) } : {}),
       view: {
         origin: [...origin] as [number, number, number],
         rotX: Number.isFinite(view.rotX) ? view.rotX as number : 88,
@@ -120,22 +127,30 @@ export function createCssQuakeSaveSession(options: CssQuakeSaveSessionOptions): 
     options.clearAttackInput();
     options.clearMoveInput();
     options.clearMobileMoveInput();
-    if (!options.hasCurrentScene(slot.mapName)) {
+    const savedSkill = typeof slot.skill === "number" && Number.isFinite(slot.skill)
+      ? normalizeSavedSkill(slot.skill)
+      : QUAKE_SINGLE_PLAYER_SKILL;
+    const savedServerFlags = normalizeSavedServerFlags(slot.serverflags ?? 0);
+    const skillMismatch = options.currentSkill !== undefined &&
+      normalizeSavedSkill(options.currentSkill()) !== savedSkill;
+    if (!options.hasCurrentScene(slot.mapName) || skillMismatch) {
       const loaded = await options.loadMap(slot.mapName, {
         loadingStatus: "Loading save",
         resumeGameplay: false,
+        serverflags: savedServerFlags,
+        skill: savedSkill,
         urlMode: "push",
       });
       if (loaded === false) return false;
     }
     if (!options.hasCurrentScene(slot.mapName)) return false;
-    applySaveSlot(slot);
+    applySaveSlot(slot, savedSkill, savedServerFlags);
     options.trace("progress-load", { mapName: slot.mapName, savedAt: slot.savedAt });
     options.notify("Game loaded");
     return true;
   }
 
-  function applySaveSlot(slot: CssQuakeSaveSlotV1): void {
+  function applySaveSlot(slot: CssQuakeSaveSlotV1, savedSkill: number, savedServerFlags: number): void {
     options.clearLevelComplete();
     options.clearPlayerDeath();
     options.clearAttackInput();
@@ -152,6 +167,8 @@ export function createCssQuakeSaveSession(options: CssQuakeSaveSessionOptions): 
     options.resetWaterTransition?.();
     options.resetActiveTriggers();
     options.resetWeapons();
+    options.restoreSkill?.(savedSkill);
+    options.restoreServerFlags?.(savedServerFlags);
     options.restoreTargets(slot.targets);
     options.restoreDamageableBrushes(slot.damageableBrushes);
     options.restoreMovers(slot.movers);
@@ -176,4 +193,12 @@ export function createCssQuakeSaveSession(options: CssQuakeSaveSessionOptions): 
     load,
     save,
   };
+}
+
+function normalizeSavedSkill(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.min(3, Math.trunc(value))) : 0;
+}
+
+function normalizeSavedServerFlags(value: number): number {
+  return Number.isFinite(value) ? Math.trunc(value) & 15 : 0;
 }

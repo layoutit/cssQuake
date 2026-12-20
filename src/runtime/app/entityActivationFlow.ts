@@ -56,6 +56,7 @@ export interface QuakeEntityActivationFlowOptions {
   currentGameLogic(): QuakeGameLogicFacts | null | undefined;
   entities(): ReadonlyMap<number, QuakeEntity>;
   getOrigin(): [number, number, number];
+  getSkill?(): number;
   isMultiplayerActive?(): boolean;
   loadMap(
     mapName: string,
@@ -77,6 +78,7 @@ export interface QuakeEntityActivationFlowOptions {
   pointToPoly(point: { x: number; y: number; z: number }): Vec3;
   publishWorldChanged(eventType: "entity.activate" | "level.complete", entityIndex: number, payload?: Record<string, unknown>): void;
   resetWaterTransition?(): void;
+  setSkill?(skill: number): void;
   shootables: Pick<QuakeShootablesController, "activate" | "destroy" | "has" | "triggerBossLightning">;
   syncCrosshairTarget(): void;
   syncHazards?(origin: [number, number, number], triggers?: QuakeTouchedTrigger[]): boolean;
@@ -136,6 +138,18 @@ export function createQuakeEntityActivationFlow(
   let intermissionNextMap: string | null = null;
   let intermissionCarryover: QuakeLevelCarryoverParms | null = null;
   let intermissionTriggerEntityIndex: number | null = null;
+
+  function currentSkill(): number {
+    const value = options.getSkill ? options.getSkill() : skill;
+    return Number.isFinite(value) ? Math.max(0, Math.min(3, Math.trunc(value))) : 1;
+  }
+
+  function setCurrentSkill(nextSkill: number): number {
+    const normalized = Number.isFinite(nextSkill) ? Math.max(0, Math.min(3, Math.trunc(nextSkill))) : 1;
+    skill = normalized;
+    options.setSkill?.(normalized);
+    return normalized;
+  }
 
   function activateTeleport(trigger: QuakeEntity): boolean {
     const destination = quakeTriggerTeleportDestination(trigger, {
@@ -291,7 +305,11 @@ export function createQuakeEntityActivationFlow(
       return true;
     }
     if (entity.classname.startsWith("monster_")) {
-      return publishEntityActivation(options.shootables.activate(entity.index, { skill }), entity.index, sourceEntityIndex);
+      return publishEntityActivation(
+        options.shootables.activate(entity.index, { skill: currentSkill() }),
+        entity.index,
+        sourceEntityIndex,
+      );
     }
     if (options.shootables.has(entity.index)) {
       options.shootables.destroy(entity.index);
@@ -324,7 +342,7 @@ export function createQuakeEntityActivationFlow(
       return true;
     }
     if (entity.classname === "event_lightning") {
-      return options.shootables.triggerBossLightning({ skill });
+      return options.shootables.triggerBossLightning({ skill: currentSkill() });
     }
     return false;
   }
@@ -378,8 +396,8 @@ export function createQuakeEntityActivationFlow(
       return true;
     }
     if (entity.classname === "trigger_setskill") {
-      skill = quakeTriggerSetSkillValue(entity, options.currentGameLogic()) ?? 1;
-      options.text.centerPrint(`SKILL ${skill}`);
+      const nextSkill = setCurrentSkill(quakeTriggerSetSkillValue(entity, options.currentGameLogic()) ?? 1);
+      options.text.centerPrint(`SKILL ${nextSkill}`);
       return true;
     }
     if (entity.classname === "trigger_onlyregistered") {

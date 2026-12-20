@@ -23,6 +23,7 @@ import {
   QUAKE_COLLISION_UNIT_SCALE,
   QUAKE_PLAYER_MINS_Z,
   QUAKE_PLAYER_VIEW_Z,
+  QUAKE_SINGLE_PLAYER_SKILL,
   STEP_HEIGHT,
 } from "./runtime/constants";
 import {
@@ -41,7 +42,7 @@ import { createQuakeDebugRecorder } from "./runtime/debug/recording";
 import { markQuakeTrace } from "./runtime/debug/traceMarks";
 import {
   quakeEntityNumber,
-  shouldSpawnQuakeEntityForCurrentGame,
+  quakeSceneSupportsSkillFiltering,
   shouldSpawnQuakeEntityForGameMode,
 } from "./runtime/entities";
 import {
@@ -247,6 +248,7 @@ import {
   quakeCanPickupForInventory,
   quakePickupEffectForEntity,
   quakePickupMessageForEntity,
+  quakePickupSigilFlagForEntity,
   quakePickupModelRenderBundleFrameSet,
   quakePickupModelRenderBundle,
   type QuakePickupEffect,
@@ -917,18 +919,58 @@ function currentQuakeCssView(): QuakeCssView {
   };
 }
 
-function shouldSpawnQuakeShootableForCurrentMode(entity: QuakeEntity): boolean {
+function shouldSpawnQuakeShootableForCurrentMode(
+  entity: QuakeEntity,
+  context?: { scene?: QuakeScene | null; skill?: number },
+): boolean {
   if (QUAKE_MULTIPLAYER_ENABLED && entity.classname.startsWith("monster_")) return false;
-  return shouldSpawnQuakeEntityForCurrentMode(entity);
+  return shouldSpawnQuakeEntityForCurrentMode(entity, context);
 }
 
-function shouldSpawnQuakePickupForCurrentMode(entity: QuakeEntity): boolean {
-  return shouldSpawnQuakeEntityForCurrentMode(entity);
+function shouldSpawnQuakePickupForCurrentMode(
+  entity: QuakeEntity,
+  context?: { scene?: QuakeScene | null; skill?: number },
+): boolean {
+  return shouldSpawnQuakeEntityForCurrentMode(entity, context);
 }
 
-function shouldSpawnQuakeEntityForCurrentMode(entity: QuakeEntity): boolean {
+let quakeSinglePlayerSkill = QUAKE_SINGLE_PLAYER_SKILL;
+let quakeServerFlags = 0;
+
+function normalizeQuakeSinglePlayerSkill(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.min(3, Math.trunc(value))) : QUAKE_SINGLE_PLAYER_SKILL;
+}
+
+function setQuakeSinglePlayerSkill(value: number): void {
+  quakeSinglePlayerSkill = normalizeQuakeSinglePlayerSkill(value);
+}
+
+function setQuakeServerFlags(value: number): void {
+  quakeServerFlags = Number.isFinite(value) ? Math.trunc(value) & 15 : 0;
+}
+
+function effectiveQuakeSinglePlayerSpawnSkill(
+  sceneForCheck: QuakeScene | null = currentResult,
+  skill = quakeSinglePlayerSkill,
+): number {
+  // Easy-baked singleplayer scenes omit NOT_EASY entities at prepare time; avoid subtracting
+  // NOT_MEDIUM/NOT_HARD entities until multi-skill singleplayer scenes are present.
+  if (!sceneForCheck || !quakeSceneSupportsSkillFiltering(sceneForCheck.entities)) {
+    return QUAKE_SINGLE_PLAYER_SKILL;
+  }
+  return normalizeQuakeSinglePlayerSkill(skill);
+}
+
+function shouldSpawnQuakeEntityForCurrentMode(
+  entity: QuakeEntity,
+  context?: { scene?: QuakeScene | null; skill?: number },
+): boolean {
   if (QUAKE_MULTIPLAYER_ENABLED) return shouldSpawnQuakeEntityForGameMode(entity, { deathmatch: true });
-  return shouldSpawnQuakeEntityForCurrentGame(entity);
+  const targetScene = context?.scene !== undefined ? context.scene : currentResult;
+  const targetSkill = context?.skill !== undefined ? context.skill : quakeSinglePlayerSkill;
+  return shouldSpawnQuakeEntityForGameMode(entity, {
+    skill: effectiveQuakeSinglePlayerSpawnSkill(targetScene, targetSkill),
+  });
 }
 
 function quakeSceneModeForCurrentMode(): QuakeSceneMode {
@@ -1969,11 +2011,28 @@ pickups = createQuakePickupController({
   addMesh: (entity, model, frameIndex) => quakeEntityMeshes.addPickupMesh(entity, model, frameIndex),
   applyEffect: (effect, entity, feedback) => {
     applyQuakeInventoryDelta(getPlayer().inventory(), effect);
+    if (!QUAKE_MULTIPLAYER_ENABLED) {
+      const sigilFlag = quakePickupSigilFlagForEntity(entity);
+      if (sigilFlag) {
+        quakeServerFlags = (quakeServerFlags | sigilFlag) & 15;
+        markQuakeTrace("pickup-sigil", {
+          entityIndex: entity.index,
+          sigilFlag,
+          serverflags: quakeServerFlags,
+        });
+      }
+    }
     syncQuakeHud();
     flashQuakeBonusOverlay();
     const gameLogic = currentResult?.gameLogic ?? null;
     const pickupMessage = feedback?.message ?? quakePickupMessageForEntity(entity, gameLogic);
-    if (pickupMessage) quakeTextPresentation.notify(pickupMessage);
+    if (pickupMessage) {
+      if (entity.classname === "item_sigil") {
+        quakeTextPresentation.centerPrint(pickupMessage);
+      } else {
+        quakeTextPresentation.notify(pickupMessage);
+      }
+    }
     if (feedback?.soundPath) {
       audio.playSound(feedback.soundPath);
     } else {
@@ -2366,12 +2425,23 @@ const quakeSceneMount = createQuakeSceneMountFlow({
   },
   audio,
   beforeDisposeScene: () => stopQuakeMultiplayerScene("scene-dispose"),
+  beforeRespawnSetup: () => {
+    quakeMoverInteractions.clear();
+    quakeEffectSpriteFlow.clear();
+    quakeImpactParticleFlow.clear();
+    quakeWeaponPresentation.clearCrosshairHit();
+    quakeWeaponPresentation.clearLightningBeams();
+    quakeTextPresentation.clear();
+    clearQuakeBonusOverlay();
+  },
   clearPlayerDeath: clearQuakePlayerDeath,
   clearPostControllerState: () => {
     clearQuakeLevelComplete();
     clearQuakePlayerDeath();
     quakeTextPresentation.clear();
     quakeMoverInteractions.clear();
+    quakeEffectSpriteFlow.clear();
+    quakeImpactParticleFlow.clear();
     quakeWeaponPresentation.clearCrosshairHit();
     clearQuakeLevelLoadTimer();
     clearQuakeCrosshairTarget();
@@ -2391,7 +2461,11 @@ const quakeSceneMount = createQuakeSceneMountFlow({
   damageableBrushes: quakeDamageableBrushes,
   focusCurrentMenu: () => menu.focusCurrent(),
   host,
+  isMultiplayerActive: () => QUAKE_MULTIPLAYER_ENABLED,
   movers,
+  onRespawnScene: () => {
+    resetQuakeLevelStatsForCurrentScene();
+  },
   onWaterTintChange: (kind) => quakeHudFlow.setWaterTint(kind),
   pickups: getPickups(),
   player: getPlayer(),
@@ -2429,6 +2503,7 @@ quakeEntityActivation = createQuakeEntityActivationFlow({
   currentGameLogic: () => currentResult?.gameLogic,
   entities: () => entityByIndex,
   getOrigin: () => controls.getOrigin(),
+  getSkill: () => quakeSinglePlayerSkill,
   isMultiplayerActive: () => QUAKE_MULTIPLAYER_ENABLED,
   intermission: {
     show: () => {
@@ -2450,6 +2525,7 @@ quakeEntityActivation = createQuakeEntityActivationFlow({
   pointToPoly: quakeCameraView.pointToPoly,
   publishWorldChanged: sendQuakeMultiplayerWorldChanged,
   resetWaterTransition: () => quakeSceneMount.resetWaterTransition(),
+  setSkill: setQuakeSinglePlayerSkill,
   shootables,
   syncCrosshairTarget: syncQuakeCrosshairTarget,
   syncHazards: syncQuakeHazards,
@@ -2509,6 +2585,10 @@ quakePlayerLifecycle = createQuakePlayerLifecycleFlow({
   isMenuPanelOpen: () => menu.isMenuPanelOpen(),
   jumpVelocity: QUAKE_JUMP_VELOCITY,
   loadMap: loadQuakeMap,
+  onResetCampaign: () => {
+    quakeSinglePlayerSkill = QUAKE_SINGLE_PLAYER_SKILL;
+    quakeServerFlags = 0;
+  },
   player: getPlayer,
   playDeathSound: (soundPath) => audio.playSound(soundPath, { volume: 0.78 }),
   pointerTrace: quakePointerTrace,
@@ -5154,7 +5234,10 @@ function completeQuakeLevel(entity: QuakeEntity): void {
 }
 
 function resetQuakeLevelStatsForCurrentScene(): void {
-  quakeLevelStats.reset(currentMapName, quakeLevelStatsTotalsForEntities(currentResult?.entities ?? []));
+  const mode = QUAKE_MULTIPLAYER_ENABLED
+    ? { deathmatch: true }
+    : { skill: effectiveQuakeSinglePlayerSpawnSkill(currentResult, quakeSinglePlayerSkill) };
+  quakeLevelStats.reset(currentMapName, quakeLevelStatsTotalsForEntities(currentResult?.entities ?? [], mode));
 }
 
 function syncQuakeIntermissionCamera(): void {
@@ -5424,8 +5507,9 @@ async function preloadQuakeMapModelRenderBundleAssets(
 async function preloadQuakeSceneModelRenderBundleAssets(
   result: QuakeScene,
   progress?: QuakeLoadingProgressTracker,
+  preloadOptions?: { skill?: number },
 ): Promise<void> {
-  await quakeAssetWarmup.preloadSceneModelAssets(result, progress);
+  await quakeAssetWarmup.preloadSceneModelAssets(result, progress, preloadOptions);
 }
 
 async function loadProgramMetadata(progress?: QuakeLoadingProgressTracker): Promise<void> {
@@ -5557,6 +5641,8 @@ const quakeSaveSession = createCssQuakeSaveSession({
   clearWeaponViewPunch: () => quakeCameraView.clearWeaponViewPunch(false),
   currentMapName: () => currentMapName,
   currentOrigin: () => getPlayer().currentOrigin(),
+  currentServerFlags: () => quakeServerFlags,
+  currentSkill: () => quakeSinglePlayerSkill,
   hasCurrentScene: (mapName) => Boolean(currentResult && (!mapName || currentMapName === mapName)),
   loadMap: loadQuakeMap,
   mapExists: quakeAssetCatalog.mapExists,
@@ -5570,7 +5656,9 @@ const quakeSaveSession = createCssQuakeSaveSession({
   restoreMovers: (snapshot) => movers.restoreProgress(snapshot),
   restorePickups: (snapshot) => getPickups().restoreProgress(snapshot),
   restorePlayer: (snapshot) => getPlayer().restoreProgress(snapshot),
+  restoreServerFlags: setQuakeServerFlags,
   restoreShootables: (snapshot) => shootables.restoreProgress(snapshot),
+  restoreSkill: setQuakeSinglePlayerSkill,
   restoreTargets: (snapshot) => targetSystem.restoreProgress(snapshot),
   setGameplayStarted: setQuakeGameplayStarted,
   snapshotDamageableBrushes: () => quakeDamageableBrushes.snapshot(),
@@ -5606,6 +5694,8 @@ const quakeMapLoader = createQuakeAppMapLoader<QuakeCssView, QuakeViewmodelModel
     syncQuakeMultiplayerControlGlyph(multiplayerMapSelect);
   },
   onLoadSettled: () => quakeRoute.flushPendingPopState(),
+  onServerFlagsChange: setQuakeServerFlags,
+  onSkillChange: setQuakeSinglePlayerSkill,
   preloadMapAssets: preloadQuakeMapModelRenderBundleAssets,
   preloadSceneAssets: preloadQuakeSceneModelRenderBundleAssets,
   preloadWeapon: (progress, activeWeapon) => quakeViewmodelAssets.preloadForWeapon(progress, activeWeapon),

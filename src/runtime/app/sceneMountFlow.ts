@@ -61,11 +61,14 @@ export interface QuakeSceneMountFlowOptions {
   world: QuakeWorldController;
   afterMountScene(): void;
   beforeDisposeScene(): void;
+  beforeRespawnSetup?(): void;
   clearPlayerDeath(): void;
   clearPostControllerState(): void;
   clearPreControllerState(): void;
   currentModelLibrary(): QuakePickupModelLibrary | null;
   currentProgramMetadata(): QuakeProgramMetadata | null;
+  isMultiplayerActive?(): boolean;
+  onRespawnScene?(): void;
   onWaterTintChange?(kind: QuakeWaterTintKind | null): void;
   playerForward(): Vec3;
   powerupActive(finishedField: string): boolean;
@@ -91,7 +94,7 @@ export interface QuakeSceneMountFlow {
   playerViewDot(point: Vec3): number;
   resetDrownState(): void;
   resetWaterTransition(): void;
-  respawnScene(scene: QuakeScene, previousOrigin: [number, number, number]): void;
+  respawnScene(scene: QuakeScene, previousOrigin: [number, number, number]): boolean;
   resumeAfterPause(pausedForMs: number): void;
   setupMonsterJumpTriggers(scene: QuakeScene): void;
   shootableRuntimeEntities(runtime: QuakeScene["entityManifest"]["runtime"]): QuakeEntity[];
@@ -199,16 +202,30 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
     }
   }
 
-  function respawnScene(scene: QuakeScene, previousOrigin: [number, number, number]): void {
+  function respawnScene(scene: QuakeScene, previousOrigin: [number, number, number]): boolean {
     resetDrownState();
     resetWaterTransition();
     options.onWaterTintChange?.(null);
     options.clearPlayerDeath();
-    options.triggers.resetActive();
     const runtime = scene.entityManifest.runtime;
+    if (options.isMultiplayerActive?.()) {
+      options.triggers.resetActive();
+      options.shootables.spawn(shootableRuntimeEntities(runtime), options.currentModelLibrary(), options.currentProgramMetadata());
+      setupMonsterJumpTriggers(scene);
+      options.pickups.spawn(entitiesForIndexes(runtime.pickupEntityIndexes), options.currentModelLibrary(), previousOrigin);
+      return false;
+    }
+    options.beforeRespawnSetup?.();
+    options.weapons.reset();
+    setupEntityActions(scene);
+    options.setCamera(scene.spawn);
+    const spawnOrigin = options.player.currentOrigin();
     options.shootables.spawn(shootableRuntimeEntities(runtime), options.currentModelLibrary(), options.currentProgramMetadata());
     setupMonsterJumpTriggers(scene);
-    options.pickups.spawn(entitiesForIndexes(runtime.pickupEntityIndexes), options.currentModelLibrary(), previousOrigin);
+    options.shootables.syncVisibility(spawnOrigin, true);
+    options.pickups.spawn(entitiesForIndexes(runtime.pickupEntityIndexes), options.currentModelLibrary(), spawnOrigin);
+    options.onRespawnScene?.();
+    return true;
   }
 
   function clearSkyBackground(): void {
@@ -224,8 +241,8 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
     setModelPivot(scene.collision?.pivot ?? { x: 0, y: 0, z: 0 });
     const runtime = scene.entityManifest.runtime;
     options.damageableBrushes.setup(runtime.damageableBrushEntityIndexes);
-    options.pointHazards.setup(runtime.fireballEmitterEntityIndexes);
     options.targets.setup(runtime, scene.gameLogic);
+    options.pointHazards.setup(runtime.fireballEmitterEntityIndexes);
     options.triggers.clear();
     options.movers.setup(
       entitiesForIndexes([...runtime.moverEntityIndexes, ...runtime.moverSupportEntityIndexes]),

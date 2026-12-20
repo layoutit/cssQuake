@@ -12,7 +12,7 @@ import {
 } from "./constants";
 import {
   QUAKE_CONTENTS_WATER,
-  quakePlayerWaterLevel,
+  quakePlayerWaterState,
   type QuakeHazardDamage,
 } from "./hazards";
 import { markQuakeTrace } from "./debug/traceMarks";
@@ -982,7 +982,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
         ...resolved,
         grounded: false,
         groundZ: currentGroundZ,
-        origin: target,
+        origin: [resolved.origin[0], resolved.origin[1], target[2]],
         touches: resolved.touches?.filter((touch) => touch.contact !== "floor"),
       };
     }
@@ -1028,13 +1028,8 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     collisionWorld: QuakeCollisionWorld,
     origin: [number, number, number],
   ): QuakePlayerWaterMoveState {
-    const contentsAt = collisionWorld.contentsAt;
-    if (!contentsAt) return { contents: null, waterLevel: 0 };
-    const waterLevel = quakePlayerWaterLevel(contentsAt, origin, currentEyeHeight);
-    if (waterLevel <= 0) return { contents: null, waterLevel: 0 };
-    const footZ = origin[2] - currentEyeHeight;
-    const contents = contentsAt([origin[0], origin[1], footZ + QUAKE_COLLISION_UNIT_SCALE]) ?? null;
-    return { contents, waterLevel };
+    const waterState = quakePlayerWaterState(collisionWorld.contentsAt, origin, currentEyeHeight);
+    return waterState.waterLevel > 0 ? waterState : { contents: null, waterLevel: 0 };
   }
 
   function quakePlayerEdgeFriction(
@@ -1528,8 +1523,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
   function fallDamageBlockedByWater(origin: [number, number, number]): boolean {
     const contentsAt = options.getCollisionWorld()?.contentsAt;
     if (!contentsAt) return false;
-    const footZ = origin[2] - currentEyeHeight;
-    return contentsAt([origin[0], origin[1], footZ + QUAKE_COLLISION_UNIT_SCALE]) === QUAKE_CONTENTS_WATER;
+    return quakePlayerWaterState(contentsAt, origin, currentEyeHeight).contents === QUAKE_CONTENTS_WATER;
   }
 
   const carryWithMover = (delta: Vec3, entityIndex: number): void => {

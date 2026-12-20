@@ -2,12 +2,12 @@ import type { Vec3 } from "@layoutit/polycss";
 
 import type { QuakeEntity, QuakeScene } from "../../types/quake";
 import { buildQuakeClipCollisionWorld, type QuakeCollisionWorld, type QuakeTouchedTrigger } from "../collision";
-import { COLLISION_EPSILON, QUAKE_COLLISION_UNIT_SCALE, STEP_HEIGHT } from "../constants";
+import { COLLISION_EPSILON, STEP_HEIGHT } from "../constants";
 import {
   quakeContentsDamageForWaterLevel,
   quakeRadsuitProtectedContentsDamage,
   quakeTriggerHurtDamage,
-  quakePlayerWaterLevel,
+  quakePlayerWaterState,
   type QuakeHazardDamage,
 } from "../hazards";
 import { dotVec3 } from "../math";
@@ -253,8 +253,11 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
       );
     }
     hazard = strongerHazard(hazard, options.pointHazards.hazardAt(origin));
-    const contents = currentCollisionWorld?.contentsAt?.(playerContentsPoint(origin));
-    const waterLevel = quakePlayerWaterLevel(currentCollisionWorld?.contentsAt, origin, options.player.eyeHeight());
+    const { contents, waterLevel } = quakePlayerWaterState(
+      currentCollisionWorld?.contentsAt,
+      origin,
+      options.player.eyeHeight(),
+    );
     const contentsHazard = quakeContentsDamageForWaterLevel(contents, waterLevel);
     const radsuitActive = (
       contentsHazard?.kind === "slime" ||
@@ -265,10 +268,6 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
       options.trace("hazard-blocked", { kind: contentsHazard.kind, reason: "radsuit" });
     }
     return strongerHazard(hazard, protectedContentsHazard);
-  }
-
-  function playerContentsPoint(origin: [number, number, number]): Vec3 {
-    return [origin[0], origin[1], origin[2] - options.player.eyeHeight() + QUAKE_HAZARD_FOOT_SAMPLE_Z];
   }
 
   function shootableRuntimeEntities(runtime: QuakeScene["entityManifest"]["runtime"]): QuakeEntity[] {
@@ -329,5 +328,3 @@ function strongerHazard(a: QuakeHazardDamage | null, b: QuakeHazardDamage | null
   if (!b) return a;
   return b.amount > a.amount ? b : a;
 }
-
-const QUAKE_HAZARD_FOOT_SAMPLE_Z = 2 * QUAKE_COLLISION_UNIT_SCALE;

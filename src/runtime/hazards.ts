@@ -20,12 +20,17 @@ export const QUAKE_CONTENTS_LAVA = -5;
 
 export type QuakeContentsAt = (point: Vec3) => number | null | undefined;
 
+export interface QuakePlayerWaterState {
+  contents: number | null;
+  waterLevel: number;
+}
+
 export function quakeTriggerHurtDamage(
   entity: QuakeEntity,
   gameLogic?: QuakeGameLogicFacts | null,
 ): QuakeHazardDamage | null {
   const amount = quakeTriggerHurtDamageAmount(entity, gameLogic);
-  return amount > 0 ? { amount, kind: "trigger" } : null;
+  return amount !== null && amount > 0 ? { amount, kind: "trigger" } : null;
 }
 
 export function quakeContentsDamage(contents: number | null | undefined): QuakeHazardDamage | null {
@@ -55,24 +60,33 @@ export function quakeContentsIsLiquid(contents: number | null | undefined): bool
   );
 }
 
+export function quakePlayerWaterState(
+  contentsAt: QuakeContentsAt | null | undefined,
+  origin: readonly [number, number, number],
+  eyeHeight: number,
+): QuakePlayerWaterState {
+  if (!contentsAt) return { contents: null, waterLevel: 0 };
+  const footZ = origin[2] - Math.max(0, eyeHeight);
+  const footContents = contentsAt([origin[0], origin[1], footZ + QUAKE_COLLISION_UNIT_SCALE]) ?? null;
+  if (!quakeContentsIsLiquid(footContents)) {
+    return { contents: footContents, waterLevel: 0 };
+  }
+  let waterLevel = 1;
+  if (quakeContentsIsLiquid(contentsAt([origin[0], origin[1], footZ + PLAYER_HEIGHT * 0.5]))) {
+    waterLevel = 2;
+    if (quakeContentsIsLiquid(contentsAt([origin[0], origin[1], footZ + PLAYER_HEIGHT]))) {
+      waterLevel = 3;
+    }
+  }
+  return { contents: footContents, waterLevel };
+}
+
 export function quakePlayerWaterLevel(
   contentsAt: QuakeContentsAt | null | undefined,
-  origin: Vec3,
+  origin: readonly [number, number, number],
   eyeHeight: number,
 ): number {
-  if (!contentsAt) return 0;
-  const footZ = origin[2] - Math.max(0, eyeHeight);
-  const sampleZ = [
-    footZ + QUAKE_COLLISION_UNIT_SCALE,
-    footZ + PLAYER_HEIGHT * 0.5,
-    footZ + PLAYER_HEIGHT,
-  ];
-  let waterLevel = 0;
-  for (const z of sampleZ) {
-    if (!quakeContentsIsLiquid(contentsAt([origin[0], origin[1], z]))) break;
-    waterLevel += 1;
-  }
-  return waterLevel;
+  return quakePlayerWaterState(contentsAt, origin, eyeHeight).waterLevel;
 }
 
 export function quakeRadsuitProtectedContentsDamage(

@@ -309,18 +309,6 @@
       "source": "first.snapshot.shootables.visibilityChurn"
     },
     {
-      "file": "src/runtime/hazards.ts",
-      "code": 18047,
-      "message": "'amount' is possibly 'null'.",
-      "source": "amount"
-    },
-    {
-      "file": "src/runtime/hazards.ts",
-      "code": 2322,
-      "message": "Type 'number | null' is not assignable to type 'number'.\n  Type 'null' is not assignable to type 'number'.",
-      "source": "amount"
-    },
-    {
       "file": "src/runtime/menu.ts",
       "code": 2322,
       "message": "Type 'HTMLButtonElement | null' is not assignable to type 'HTMLElement'.\n  Type 'null' is not assignable to type 'HTMLElement'.",
@@ -343,12 +331,6 @@
       "code": 2345,
       "message": "Argument of type 'QuakeMultiplayerVec3' is not assignable to parameter of type 'Vec3'.\n  The type 'QuakeMultiplayerVec3' is 'readonly' and cannot be assigned to the mutable type 'Vec3'.",
       "source": "fire.origin"
-    },
-    {
-      "file": "src/runtime/multiplayer/deathmatch.ts",
-      "code": 2345,
-      "message": "Argument of type 'QuakeMultiplayerVec3' is not assignable to parameter of type 'Vec3'.\n  The type 'QuakeMultiplayerVec3' is 'readonly' and cannot be assigned to the mutable type 'Vec3'.",
-      "source": "input.attacker.origin as QuakeMultiplayerVec3"
     },
     {
       "file": "src/runtime/multiplayer/deathmatch.ts",
@@ -399,30 +381,6 @@
       "source": "player"
     },
     {
-      "file": "src/runtime/multiplayer/movement.ts",
-      "code": 2345,
-      "message": "Argument of type 'QuakeMultiplayerVec3' is not assignable to parameter of type '[number, number, number]'.\n  The type 'QuakeMultiplayerVec3' is 'readonly' and cannot be assigned to the mutable type '[number, number, number]'.",
-      "source": "target"
-    },
-    {
-      "file": "src/runtime/multiplayer/movement.ts",
-      "code": 4104,
-      "message": "The type 'QuakeMultiplayerVec3' is 'readonly' and cannot be assigned to the mutable type '[number, number, number]'.",
-      "source": "origin"
-    },
-    {
-      "file": "src/runtime/multiplayer/movement.ts",
-      "code": 2540,
-      "message": "Cannot assign to '2' because it is a read-only property.",
-      "source": "2"
-    },
-    {
-      "file": "src/runtime/multiplayer/movement.ts",
-      "code": 2540,
-      "message": "Cannot assign to '2' because it is a read-only property.",
-      "source": "2"
-    },
-    {
       "file": "src/runtime/multiplayer/partyRoom.ts",
       "code": 2420,
       "message": "Class 'CssQuakeMultiplayerRoom' incorrectly implements interface 'Server'.\n  Property 'options' is private in type 'CssQuakeMultiplayerRoom' but not in type 'Server'.",
@@ -469,48 +427,6 @@
       "code": 2345,
       "message": "Argument of type 'QuakeMultiplayerVec3' is not assignable to parameter of type 'Vec3'.\n  The type 'QuakeMultiplayerVec3' is 'readonly' and cannot be assigned to the mutable type 'Vec3'.",
       "source": "origin"
-    },
-    {
-      "file": "src/runtime/multiplayer/simulation.ts",
-      "code": 18048,
-      "message": "'selected.input' is possibly 'undefined'.",
-      "source": "selected.input"
-    },
-    {
-      "file": "src/runtime/multiplayer/simulation.ts",
-      "code": 18048,
-      "message": "'selected.input' is possibly 'undefined'.",
-      "source": "selected.input"
-    },
-    {
-      "file": "src/runtime/multiplayer/simulation.ts",
-      "code": 18048,
-      "message": "'selected.input' is possibly 'undefined'.",
-      "source": "selected.input"
-    },
-    {
-      "file": "src/runtime/multiplayer/simulation.ts",
-      "code": 2345,
-      "message": "Argument of type 'QuakeMultiplayerVec3' is not assignable to parameter of type 'Vec3'.\n  The type 'QuakeMultiplayerVec3' is 'readonly' and cannot be assigned to the mutable type 'Vec3'.",
-      "source": "player.origin as QuakeMultiplayerVec3"
-    },
-    {
-      "file": "src/runtime/multiplayer/simulation.ts",
-      "code": 2345,
-      "message": "Argument of type 'QuakeMultiplayerVec3' is not assignable to parameter of type 'Vec3'.\n  The type 'QuakeMultiplayerVec3' is 'readonly' and cannot be assigned to the mutable type 'Vec3'.",
-      "source": "quakeMultiplayerLiquidContentsPoint(player.origin, playerEyeHeight)"
-    },
-    {
-      "file": "src/runtime/multiplayer/simulation.ts",
-      "code": 2345,
-      "message": "Argument of type 'QuakeMultiplayerVec3' is not assignable to parameter of type 'Vec3'.\n  The type 'QuakeMultiplayerVec3' is 'readonly' and cannot be assigned to the mutable type 'Vec3'.",
-      "source": "player.origin as QuakeMultiplayerVec3"
-    },
-    {
-      "file": "src/runtime/multiplayer/simulation.ts",
-      "code": 2345,
-      "message": "Argument of type 'QuakeMultiplayerVec3' is not assignable to parameter of type 'Vec3'.\n  The type 'QuakeMultiplayerVec3' is 'readonly' and cannot be assigned to the mutable type 'Vec3'.",
-      "source": "quakeMultiplayerLiquidContentsPoint(player.origin, eyeHeight)"
     },
     {
       "file": "src/runtime/multiplayer/validation.ts",

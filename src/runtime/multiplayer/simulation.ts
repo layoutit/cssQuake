@@ -8,7 +8,11 @@ import {
   QUAKE_CONTENTS_WATER,
   QUAKE_CONTENTS_LAVA,
   QUAKE_CONTENTS_SLIME,
+  QUAKE_DROWN_AIR_MS,
+  QUAKE_DROWN_DAMAGE_INTERVAL_MS,
+  QUAKE_DROWN_INITIAL_DAMAGE,
   quakePlayerWaterState,
+  stepQuakePlayerDrownState,
 } from "../hazards";
 import {
   QUAKE_PMOVE_WATER_DAMPING,
@@ -28,9 +32,9 @@ export const QUAKE_MULTIPLAYER_ACCEPTED_INPUT_HISTORY_LIMIT = 32;
 export const QUAKE_MULTIPLAYER_INPUT_HOLD_MS = 250;
 export const QUAKE_MULTIPLAYER_FIRE_INPUT_HISTORY_TOLERANCE_MS = QUAKE_MULTIPLAYER_INPUT_HOLD_MS + 100;
 export const QUAKE_MULTIPLAYER_TELEPORT_BACKPEDAL_LOCK_MS = 700;
-export const QUAKE_MULTIPLAYER_DROWN_AIR_MS = 12_000;
-export const QUAKE_MULTIPLAYER_DROWN_DAMAGE_INTERVAL_MS = 1_000;
-export const QUAKE_MULTIPLAYER_DROWN_INITIAL_DAMAGE = 2;
+export const QUAKE_MULTIPLAYER_DROWN_AIR_MS = QUAKE_DROWN_AIR_MS;
+export const QUAKE_MULTIPLAYER_DROWN_DAMAGE_INTERVAL_MS = QUAKE_DROWN_DAMAGE_INTERVAL_MS;
+export const QUAKE_MULTIPLAYER_DROWN_INITIAL_DAMAGE = QUAKE_DROWN_INITIAL_DAMAGE;
 export const QUAKE_MULTIPLAYER_LAVA_DAMAGE_INTERVAL_MS = 200;
 export const QUAKE_MULTIPLAYER_LIQUID_RADSUIT_DAMAGE_INTERVAL_MS = 1000;
 export const QUAKE_MULTIPLAYER_SLIME_DAMAGE_INTERVAL_MS = 1000;
@@ -469,30 +473,34 @@ function quakeMultiplayerWaterMoveHazardDamagesForTick(
     playerEyeHeight,
   );
   const damages: QuakeMultiplayerRoomHazardDamage[] = [];
-  let nextState = state;
-
-  if (waterLevel !== 3) {
-    nextState = {
-      ...nextState,
-      airFinishedAt: options.simulatedAt + QUAKE_MULTIPLAYER_DROWN_AIR_MS,
-      drownDamage: QUAKE_MULTIPLAYER_DROWN_INITIAL_DAMAGE,
-    };
-  } else if (
-    nextState.airFinishedAt < options.simulatedAt &&
-    (nextState.drownPainFinishedAt ?? -Infinity) < options.simulatedAt
-  ) {
-    const damage = quakeMultiplayerNextDrownDamage(nextState.drownDamage);
+  const drownStep = stepQuakePlayerDrownState(
+    {
+      airFinishedAt: state.airFinishedAt,
+      drownDamage: state.drownDamage,
+      ...(state.drownPainFinishedAt !== undefined ? { drownPainFinishedAt: state.drownPainFinishedAt } : {}),
+    },
+    {
+      now: options.simulatedAt,
+      radsuitActive: options.radsuitActive,
+      waterLevel,
+    },
+  );
+  const { drownPainFinishedAt: _previousDrownPainFinishedAt, ...stateWithoutDrownPain } = state;
+  let nextState: QuakeMultiplayerRoomPlayerSimulationState = {
+    ...stateWithoutDrownPain,
+    airFinishedAt: drownStep.state.airFinishedAt,
+    drownDamage: drownStep.state.drownDamage,
+    ...(drownStep.state.drownPainFinishedAt !== undefined
+      ? { drownPainFinishedAt: drownStep.state.drownPainFinishedAt }
+      : {}),
+  };
+  if (drownStep.damage > 0) {
     damages.push({
       damagedAt: options.simulatedAt,
-      damage,
+      damage: drownStep.damage,
       kind: "drown",
       waterLevel,
     });
-    nextState = {
-      ...nextState,
-      drownDamage: damage,
-      drownPainFinishedAt: options.simulatedAt + QUAKE_MULTIPLAYER_DROWN_DAMAGE_INTERVAL_MS,
-    };
   }
 
   if (waterLevel <= 0) {
@@ -534,11 +542,6 @@ function quakeMultiplayerWaterMoveHazardDamagesForTick(
     };
   }
   return { damages, state: nextState };
-}
-
-function quakeMultiplayerNextDrownDamage(previous: number): number {
-  const damage = previous + 2;
-  return damage > 15 ? 10 : damage;
 }
 
 function quakeMultiplayerPlayerHasVelocity(velocity: readonly [number, number, number]): boolean {

@@ -160,6 +160,7 @@ export interface QuakePlayerControllerOptions {
   canUseGameplayInput: () => boolean;
   canTakeDamage: () => boolean;
   controls: PolyFirstPersonControlsHandle;
+  getPitch?: () => number;
   getYaw: () => number;
   getCollisionWorld: () => QuakeCollisionWorld | null;
   getCurrentScene: () => QuakeScene | null;
@@ -205,6 +206,8 @@ export interface QuakePlayerController {
   inventory: () => QuakePlayerInventory;
   isCrouching: () => boolean;
   isDead: () => boolean;
+  isGameplayPaused: () => boolean;
+  pauseHazards: () => void;
   push: (velocity: Vec3) => boolean;
   resetInventory: () => void;
   resetForSceneDispose: () => void;
@@ -217,7 +220,8 @@ export interface QuakePlayerController {
   setCrouching: (crouching: boolean) => void;
   setDebugOrigin: (origin: [number, number, number]) => void;
   syncCollision: () => void;
-  syncHazard: (hazard: QuakeHazardDamage | null) => boolean;
+  syncDrownHazard: (hazard: QuakeHazardDamage | null, nextCheckDelayMs?: number | null) => boolean;
+  syncHazard: (hazard: QuakeHazardDamage | null, nextCheckDelayMs?: number | null) => boolean;
   teleportTo: (destination: QuakeEntity) => boolean;
 }
 
@@ -334,6 +338,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
   const moveCommand: QuakePlayerMoveCommand = {
     forwardMove: 0,
     jump: false,
+    pitchDegrees: 0,
     sideMove: 0,
     yawDegrees: 270,
   };
@@ -350,6 +355,9 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
   let inventory = createInitialInventory();
   let nextDamageAt = 0;
   let hazardTimer: number | null = null;
+  let hazardTimerDueAt: number | null = null;
+  let drownTimer: number | null = null;
+  let drownTimerDueAt: number | null = null;
   let damageFlashTimer: number | null = null;
   let damageFlashSerial = 0;
   let damageFlashActive = false;
@@ -441,7 +449,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
 
   const restoreProgress = (snapshot: QuakePlayerProgressSnapshot): void => {
     dead = false;
-    clearHazardTimer();
+    clearHazardTimers();
     clearDamageFlash();
     clearMoveInput();
     stopMoveFrame();
@@ -462,6 +470,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     const origin = quakeProgressVec3(snapshot.origin, lastValidOrigin);
     const groundZ = quakeFiniteProgressNumber(snapshot.groundZ, origin[2] - currentEyeHeight);
     setOrigin(origin, groundZ, true, currentGrounded, "reset");
+    if (!currentGrounded) scheduleMoveFrame();
     options.onInventoryChanged();
     options.syncViewmodel();
     options.syncWorldVisibility(true);
@@ -473,6 +482,25 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
       window.clearTimeout(hazardTimer);
       hazardTimer = null;
     }
+    hazardTimerDueAt = null;
+  };
+
+  const clearDrownTimer = (): void => {
+    if (drownTimer !== null) {
+      window.clearTimeout(drownTimer);
+      drownTimer = null;
+    }
+    drownTimerDueAt = null;
+  };
+
+  const clearHazardTimers = (): void => {
+    clearHazardTimer();
+    clearDrownTimer();
+  };
+
+  const pauseHazards = (): void => {
+    clearHazardTimers();
+    options.onHazardState(null);
   };
 
   const finishDamageFlash = (serial: number): void => {
@@ -511,7 +539,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
 
   const resetForSceneDispose = (): void => {
     dead = false;
-    clearHazardTimer();
+    clearHazardTimers();
     clearDamageFlash();
     clearMoveInput();
     stopMoveFrame();
@@ -562,7 +590,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
   const teleportTo = (destination: QuakeEntity): boolean => {
     if (dead) return false;
     if (!destination.origin) return false;
-    clearHazardTimer();
+    clearHazardTimers();
     clearDamageFlash();
     nextDamageAt = 0;
     options.onHazardState(null);
@@ -766,7 +794,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     dead = true;
     const velocityBeforeDeath = [...moveVelocity] as Vec3;
     const deathDetails = createDeathDetails(inventory.health, velocityBeforeDeath);
-    clearHazardTimer();
+    clearHazardTimers();
     clearMoveInput();
     stopMoveFrame();
     stopFalling();
@@ -796,7 +824,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     const scene = options.getCurrentScene();
     if (!scene) return;
     dead = false;
-    clearHazardTimer();
+    clearHazardTimers();
     clearDamageFlash();
     clearMoveInput();
     stopMoveFrame();
@@ -890,7 +918,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
   }
 
   function hasMoveMotion(): boolean {
-    return (!currentGrounded && lastMoveWaterLevel < 2) ||
+    return !currentGrounded ||
       moveVelocity[0] * moveVelocity[0] + moveVelocity[1] * moveVelocity[1] > PLAYER_MOVE_STOP_SPEED_SQ ||
       Math.abs(moveVelocity[2]) > PLAYER_MOVE_STOP_SPEED ||
       hasMoveInput();
@@ -913,6 +941,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     }
     moveCommand.forwardMove = forwardMove;
     moveCommand.jump = jumpQueued || (waterLevel >= 2 && Boolean(moveKeyBits & QUAKE_MOVE_JUMP_BIT));
+    moveCommand.pitchDegrees = options.getPitch?.() ?? 0;
     moveCommand.sideMove = sideMove;
     moveCommand.yawDegrees = options.getYaw();
     return moveCommand;
@@ -1138,29 +1167,51 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
   }
 
   const scheduleHazardTick = (delay: number): void => {
-    if (hazardTimer !== null || gameplayPaused()) return;
+    if (dead || gameplayPaused()) return;
+    const clampedDelay = Math.max(0, delay);
+    const dueAt = performance.now() + clampedDelay;
+    if (hazardTimer !== null && hazardTimerDueAt !== null && Math.abs(hazardTimerDueAt - dueAt) <= 1) {
+      return;
+    }
+    clearHazardTimer();
+    hazardTimerDueAt = dueAt;
     hazardTimer = window.setTimeout(() => {
       hazardTimer = null;
-      if (!options.getCollisionWorld()) return;
+      hazardTimerDueAt = null;
+      if (!options.getCollisionWorld() || dead || gameplayPaused()) return;
       options.syncHazards(lastValidOrigin);
-    }, Math.max(0, delay));
+    }, clampedDelay);
   };
 
-  const syncHazard = (hazard: QuakeHazardDamage | null): boolean => {
-    if (dead) {
-      clearHazardTimer();
-      options.onHazardState(null);
-      return false;
+  const scheduleDrownTick = (delay: number): void => {
+    if (dead || gameplayPaused()) return;
+    const clampedDelay = Math.max(0, delay);
+    const dueAt = performance.now() + clampedDelay;
+    if (drownTimer !== null && drownTimerDueAt !== null && Math.abs(drownTimerDueAt - dueAt) <= 1) {
+      return;
     }
-    if (gameplayPaused()) {
-      clearHazardTimer();
-      options.onHazardState(null);
+    clearDrownTimer();
+    drownTimerDueAt = dueAt;
+    drownTimer = window.setTimeout(() => {
+      drownTimer = null;
+      drownTimerDueAt = null;
+      if (!options.getCollisionWorld() || dead || gameplayPaused()) return;
+      options.syncHazards(lastValidOrigin);
+    }, clampedDelay);
+  };
+
+  const syncHazard = (hazard: QuakeHazardDamage | null, nextCheckDelayMs?: number | null): boolean => {
+    if (dead || gameplayPaused()) {
+      pauseHazards();
       return false;
     }
     if (!hazard) {
       clearHazardTimer();
       nextDamageAt = 0;
       options.onHazardState(null);
+      if (nextCheckDelayMs !== undefined && nextCheckDelayMs !== null && Number.isFinite(nextCheckDelayMs)) {
+        scheduleHazardTick(nextCheckDelayMs);
+      }
       return false;
     }
 
@@ -1186,8 +1237,46 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     return died;
   };
 
+  const syncDrownHazard = (
+    hazard: QuakeHazardDamage | null,
+    nextCheckDelayMs?: number | null,
+  ): boolean => {
+    if (dead || gameplayPaused()) {
+      clearDrownTimer();
+      return false;
+    }
+    const hasNextCheck =
+      nextCheckDelayMs !== undefined && nextCheckDelayMs !== null && Number.isFinite(nextCheckDelayMs);
+    if (!hazard) {
+      if (hasNextCheck) {
+        scheduleDrownTick(nextCheckDelayMs);
+      } else {
+        clearDrownTimer();
+      }
+      return false;
+    }
+
+    options.onHazardState(hazard.kind);
+    markQuakeTrace("hazard-damage", { kind: hazard.kind, amount: hazard.amount });
+    if (options.onHazardDamage?.(hazard)) {
+      if (hasNextCheck) {
+        scheduleDrownTick(nextCheckDelayMs);
+      } else {
+        clearDrownTimer();
+      }
+      return false;
+    }
+    const died = applyDamage(hazard.amount);
+    if (!died && hasNextCheck) {
+      scheduleDrownTick(nextCheckDelayMs);
+    } else if (died) {
+      clearDrownTimer();
+    }
+    return died;
+  };
+
   const clearLevelState = (): void => {
-    clearHazardTimer();
+    clearHazardTimers();
     clearDamageFlash();
     options.onHazardState(null);
     clearMoveInput();
@@ -1559,6 +1648,8 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     inventory: () => inventory,
     isCrouching: () => currentCrouching,
     isDead: () => dead,
+    isGameplayPaused: () => gameplayPaused(),
+    pauseHazards,
     push,
     resetInventory,
     resetForSceneDispose,
@@ -1571,6 +1662,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     setCrouching,
     setDebugOrigin,
     syncCollision,
+    syncDrownHazard,
     syncHazard,
     teleportTo,
   };

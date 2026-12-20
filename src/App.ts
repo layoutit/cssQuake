@@ -1813,6 +1813,19 @@ const quakePowerups = createQuakePowerupFlow({
   isDisposed: () => quakeAppDisposed,
   isPaused: isQuakeGamePaused,
   isPlayerDead: () => quakePlayerDead,
+  onPowerupExpired: (finishedField, reason) => {
+    if (
+      reason === "timer" &&
+      finishedField === "radsuit_finished" &&
+      currentResult &&
+      !quakeAppLoading &&
+      !quakePlayerDead &&
+      !isQuakeGamePaused()
+    ) {
+      quakeSceneMount.resetDrownState();
+      syncQuakeHazards(getPlayer().currentOrigin());
+    }
+  },
   syncHud: syncQuakeHud,
   trace: markQuakeTrace,
 });
@@ -2123,6 +2136,7 @@ player = createQuakePlayerController({
   canUseGameplayInput: canUseQuakeGameplayInput,
   canTakeDamage: () => !quakeDamageDisabled && !quakePlayerDead,
   controls,
+  getPitch: () => 90 - (scene.camera.state.rotX ?? 90),
   getYaw: () => scene.camera.state.rotY ?? 270,
   getCollisionWorld: () => currentCollisionWorld,
   getCurrentScene: () => currentResult,
@@ -2410,6 +2424,7 @@ quakeEntityActivation = createQuakeEntityActivationFlow({
   publishWorldChanged: sendQuakeMultiplayerWorldChanged,
   shootables,
   syncCrosshairTarget: syncQuakeCrosshairTarget,
+  syncHazards: syncQuakeHazards,
   syncSceneCamera: quakeCameraView.syncSceneCamera,
   syncTouchedTriggers,
   targets: targetSystem,
@@ -2641,6 +2656,7 @@ function applyQuakeGamePaused(paused: boolean): void {
 
 function pauseQuakeGameplayTimers(): void {
   quakePowerups.pauseTimers();
+  player?.pauseHazards();
 }
 
 function resumeQuakeGameplayTimers(pausedForMs: number): void {
@@ -2649,6 +2665,7 @@ function resumeQuakeGameplayTimers(pausedForMs: number): void {
     quakeMoverInteractions.resumeAfterPause(pausedForMs);
   }
   quakePowerups.resumeAfterPause(pausedForMs);
+  quakeSceneMount.resumeAfterPause(pausedForMs);
 }
 
 function setQuakeAudioMuted(muted: boolean): void {
@@ -5504,6 +5521,7 @@ const quakeSaveSession = createCssQuakeSaveSession({
   mapExists: quakeAssetCatalog.mapExists,
   notify: (message) => quakeTextPresentation.notify(message),
   resetActiveTriggers: () => triggerSystem.resetActive(),
+  resetDrownState: () => quakeSceneMount.resetDrownState(),
   resetWeapons: () => weapons.reset(),
   reschedulePowerupTimers: quakePowerups.reschedulePowerupTimers,
   restoreDamageableBrushes: (snapshot) => quakeDamageableBrushes.restore(snapshot),
@@ -5520,6 +5538,7 @@ const quakeSaveSession = createCssQuakeSaveSession({
   snapshotShootables: () => shootables.snapshotProgress(),
   snapshotTargets: () => targetSystem.snapshotProgress(),
   syncCrosshairTarget: syncQuakeCrosshairTarget,
+  syncHazards: (origin) => syncQuakeHazards(origin),
   syncHud: syncQuakeHud,
   syncSceneCameraAt: quakeCameraView.syncSceneCameraAt,
   syncShootablesVisibility: (origin, force) => shootables.syncVisibility(origin, force),

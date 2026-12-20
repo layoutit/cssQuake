@@ -24,7 +24,7 @@ const LIQUID_DAMAGE_CASE = {
   expectedWaterLevel: 2,
   label: "E1M1 slime pool",
   origin: { x: 0, y: 2688, z: -144 },
-  sampleOffsets: [-23, 4, 32],
+  sampleOffsets: [-23, 4, 22],
 };
 
 const MAP_LOGIC_MAP = "e1m1";

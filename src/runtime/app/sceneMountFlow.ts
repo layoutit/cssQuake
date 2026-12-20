@@ -32,6 +32,7 @@ import type { QuakeTriggersController } from "../triggers";
 import type { QuakeWorldController } from "../world";
 import type { QuakeViewmodelController } from "../viewmodel";
 import type { QuakeWeaponsController } from "../weapons";
+import type { QuakeLevelCarryoverParms } from "../hud";
 import type { QuakeDamageableBrushFlow } from "./damageableBrushFlow";
 import type { QuakePointHazardFlow } from "./pointHazardFlow";
 
@@ -75,13 +76,18 @@ export interface QuakeSceneMountFlowOptions {
   focusCurrentMenu(): void;
 }
 
+export interface QuakeSceneMountOptions {
+  carryoverInventory?: QuakeLevelCarryoverParms | null;
+  mapName?: string;
+}
+
 export interface QuakeSceneMountFlow {
   currentTouchedTriggers(origin: [number, number, number]): QuakeTouchedTrigger[];
   disposeCurrentScene(): void;
   entitiesForIndexes(indexes: readonly number[]): QuakeEntity[];
   isPointInPlayerView(point: Vec3, minDot: number): boolean;
   lineOfSight(start: Vec3, end: Vec3): boolean;
-  mountScene(scene: QuakeScene, onBeforeMount?: () => void): void;
+  mountScene(scene: QuakeScene, onBeforeMount?: () => void, mountOptions?: QuakeSceneMountOptions): void;
   playerViewDot(point: Vec3): number;
   resetDrownState(): void;
   resetWaterTransition(): void;
@@ -151,7 +157,11 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
     options.state.setTransitionSerial(0);
   }
 
-  function mountScene(scene: QuakeScene, onBeforeMount?: () => void): void {
+  function mountScene(
+    scene: QuakeScene,
+    onBeforeMount?: () => void,
+    mountOptions?: QuakeSceneMountOptions,
+  ): void {
     const collisionWorld = scene.collision ? buildQuakeClipCollisionWorld(scene.collision) : null;
     if (!collisionWorld) throw new Error(`Prepared Quake scene ${scene.label} is missing collision data.`);
     disposeCurrentScene();
@@ -167,7 +177,10 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
       options.setCamera(scene.spawn);
       options.shootables.spawn(shootableRuntimeEntities(runtime), options.currentModelLibrary(), options.currentProgramMetadata());
       setupMonsterJumpTriggers(scene);
-      options.player.resetInventory();
+      options.player.resetInventory(
+        mountOptions?.carryoverInventory ?? null,
+        mountOptions?.mapName ? { targetMapName: mountOptions.mapName } : undefined,
+      );
       const origin = options.player.currentOrigin();
       options.shootables.syncVisibility(origin, true);
       options.pickups.spawn(entitiesForIndexes(runtime.pickupEntityIndexes), options.currentModelLibrary(), origin);

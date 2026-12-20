@@ -944,9 +944,9 @@ export function quakePickupEffectForEntity(
     if (spawnflags & 2) return { health: 100, healthMax: 250 };
     return { health: spawnflags & 1 ? 5 : 25, healthMax: 100 };
   }
-  if (classname === "item_armor1") return { armor: 100 };
-  if (classname === "item_armor2") return { armor: 150 };
-  if (classname === "item_armorInv") return { armor: 200 };
+  if (classname === "item_armor1") return { armor: 100, armorType: 0.3 };
+  if (classname === "item_armor2") return { armor: 150, armorType: 0.6 };
+  if (classname === "item_armorInv") return { armor: 200, armorType: 0.8 };
   if (classname === "item_shells" || classname === "ammo_shells") return { shells: spawnflags & 1 ? 40 : 20 };
   if (classname === "item_spikes" || classname === "ammo_nails") return { nails: spawnflags & 1 ? 50 : 25 };
   if (classname === "item_rockets" || classname === "ammo_rockets") return { rockets: spawnflags & 1 ? 10 : 5 };

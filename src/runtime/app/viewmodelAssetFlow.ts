@@ -18,6 +18,7 @@ export interface QuakeViewmodelAssetFlow {
   clearMountedState(): void;
   mount(modelPromise?: Promise<QuakeViewmodelModel>, isStale?: () => boolean): Promise<void>;
   preload(progress?: QuakeLoadingProgressTracker, modelPath?: string): Promise<QuakeViewmodelModel>;
+  preloadForWeapon(progress?: QuakeLoadingProgressTracker, weapon?: QuakeWeaponId | null): Promise<QuakeViewmodelModel>;
   syncActiveWeaponViewModel(): void;
 }
 
@@ -48,6 +49,19 @@ export function createQuakeViewmodelAssetFlow(options: QuakeViewmodelAssetFlowOp
       modelPromises.set(cacheKey, promise);
     }
     return promise;
+  }
+
+  function preloadForWeapon(
+    progress?: QuakeLoadingProgressTracker,
+    weapon?: QuakeWeaponId | null,
+  ): Promise<QuakeViewmodelModel> {
+    if (weapon) {
+      const modelPath = activeWeaponViewModelPath(weapon);
+      if (modelPath && viewModelUrl(modelPath)) {
+        return preload(progress, modelPath);
+      }
+    }
+    return preload(progress);
   }
 
   async function fetchViewModel(
@@ -141,6 +155,7 @@ export function createQuakeViewmodelAssetFlow(options: QuakeViewmodelAssetFlowOp
     clearMountedState,
     mount,
     preload,
+    preloadForWeapon,
     syncActiveWeaponViewModel,
   };
 }

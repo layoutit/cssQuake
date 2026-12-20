@@ -28,6 +28,7 @@ export interface QuakeRouteFlowOptions<TView> {
   loadMap(mapName: string, options: QuakeMapLoadOptions): Promise<boolean | void>;
   mapExists(mapName: string): boolean;
   menuEnabled: boolean;
+  onBeforeRouteChange?(): void;
   compactMultiplayerInviteMapName?: (inviteId: string) => string | null;
   setAssetsRegenerating(message: string): void;
   setGameplayStarted(started: boolean): void;
@@ -150,6 +151,7 @@ export function createQuakeRouteFlow<TView>(
       return;
     }
     pendingPopState = false;
+    options.onBeforeRouteChange?.();
     const route = routeFromLocation();
     if (options.currentMapName() === route.mapName && options.hasCurrentScene()) {
       const currentRouteView = routeView(route);

@@ -18,6 +18,7 @@ export interface QuakePlayerLifecycleFlowOptions {
   clearDeathOverlay(): void;
   clearDebugFlyInput(): void;
   clearGameRoute(): void;
+  clearIntermission?(): void;
   clearLevelLoadTimer(): void;
   clearMegahealthRot(): void;
   clearMobileMoveInput(): void;
@@ -41,7 +42,7 @@ export interface QuakePlayerLifecycleFlowOptions {
   isMenuPanelOpen(): boolean;
   jumpVelocity: number;
   loadMap(mapName: string, options?: QuakeMapLoadOptions): Promise<boolean | void>;
-  player(): Pick<QuakePlayerController, "respawn">;
+  player(): Pick<QuakePlayerController, "respawn"> & Partial<Pick<QuakePlayerController, "resetInventory">>;
   playDeathSound?: (soundPath: string) => boolean;
   pointerTrace(kind: string, details: Record<string, unknown>): void;
   removeBodyClasses(...classNames: string[]): void;
@@ -81,6 +82,7 @@ export interface QuakePlayerLifecycleFlow {
   respawnFromFlyMode(): boolean;
   resumeGameplayAfterMapLoad(): void;
   shouldOpenMainMenuOnControlsEnd(): boolean;
+  shouldOpenMainMenuOnEscape(): boolean;
   shouldResumeMainMenuOnEscape(): boolean;
   showPlayerDeath(details?: QuakePlayerDeathDetails): QuakePlayerDeathResult | void;
   startNewGame(): Promise<boolean>;
@@ -129,6 +131,8 @@ export function createQuakePlayerLifecycleFlow(
   }
 
   function clearLevelComplete(): void {
+    options.clearLevelLoadTimer();
+    options.clearIntermission?.();
     options.clearAttackInput();
     options.clearDebugFlyInput();
     options.clearMoveInput();
@@ -201,6 +205,10 @@ export function createQuakePlayerLifecycleFlow(
     return allow;
   }
 
+  function shouldOpenMainMenuOnEscape(): boolean {
+    return !options.appLoading() && !playerDead;
+  }
+
   function showPlayerDeath(details?: QuakePlayerDeathDetails): QuakePlayerDeathResult | void {
     if (playerDead) return;
     const soundPath = details?.soundPath ?? null;
@@ -268,10 +276,12 @@ export function createQuakePlayerLifecycleFlow(
   }
 
   async function startNewGame(): Promise<boolean> {
-    const mapName = options.currentResult() ? options.currentMapName() : options.startMap();
-    if (!options.currentResult()) {
-      const loaded = await options.loadMap(mapName, {
-        loadingStatus: `World ${mapName}.bsp`,
+    const startMap = options.startMap();
+    if (!options.currentResult() || options.currentMapName() !== startMap) {
+      clearLevelComplete();
+      const loaded = await options.loadMap(startMap, {
+        carryoverInventory: null,
+        loadingStatus: `World ${startMap}.bsp`,
         preserveLoadingConsole: true,
         urlMode: "push",
       });
@@ -283,6 +293,7 @@ export function createQuakePlayerLifecycleFlow(
     options.clearAttackInput();
     options.clearMobileMoveInput();
     clearLevelComplete();
+    options.player().resetInventory?.(null);
     options.player().respawn();
     options.setGameplayStarted(true);
     return true;
@@ -331,6 +342,7 @@ export function createQuakePlayerLifecycleFlow(
     respawnFromFlyMode,
     resumeGameplayAfterMapLoad,
     shouldOpenMainMenuOnControlsEnd,
+    shouldOpenMainMenuOnEscape,
     shouldResumeMainMenuOnEscape,
     showPlayerDeath,
     startNewGame,

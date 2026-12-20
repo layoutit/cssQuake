@@ -190,7 +190,15 @@ async function runLogicalTargetabilityFixture({ browser, baseUrl, options }) {
       ];
       const enableExpandedOk = Boolean(debug.setExpandedLogicalCombat?.(true));
       const disableUnmountedAiOk = Boolean(debug.setUnmountedAi?.(false));
-      const viewPoseOk = Boolean(debug.focusEntity?.(anchorEntity, viewDistance, viewRotX, viewRotY));
+      const viewPoseOk = Boolean(
+        debug.setViewpos?.(
+          sourceReference.playerOrigin.x,
+          sourceReference.playerOrigin.y,
+          sourceReference.playerOrigin.z,
+          sourceReference.playerAngles.pitch,
+          sourceReference.playerAngles.yaw,
+        )
+      );
       debug.setWeapon?.("rocketlauncher");
       await new Promise(requestAnimationFrame);
       await new Promise(requestAnimationFrame);
@@ -338,7 +346,13 @@ function validateLogicalTargetabilityResult(result) {
   if (!result.enableExpandedOk) failures.push("failed to enable expanded logical combat");
   if (!result.disableUnmountedAiOk) failures.push("failed to disable unmounted AI");
   if ((result.selectedFixtureEntityIndexes?.length ?? 0) < 6) failures.push(`expected at least 6 active monster fixtures, got ${JSON.stringify(result.selectedFixtureEntityIndexes)}`);
-  if (!result.viewPoseOk) failures.push("debug focusEntity failed");
+  if (!result.viewPoseOk) failures.push("debug view pose failed");
+  if ((result.activeEnemyIndexesBefore?.length ?? 0) !== 5) {
+    failures.push(`expected 5 mounted blocker enemies to saturate mount cap, got ${JSON.stringify(result.activeEnemyIndexesBefore)}`);
+  }
+  if (result.activeEnemyIndexesBefore?.includes?.(result.targetEntity)) {
+    failures.push(`target ${result.targetEntity} should not be in activeEnemyIndexesBefore`);
+  }
   if (result.targetMountedBefore) failures.push(`target ${result.targetEntity} should be over mount budget and unmounted`);
   if (!result.damageWeaponTargetOk) failures.push("debug damageWeaponTarget failed");
   if (!result.before) failures.push("missing before combat budget stats");

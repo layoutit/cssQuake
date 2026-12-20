@@ -14,7 +14,33 @@ const QUAKE_MAX_SHELLS = 100;
 const QUAKE_MAX_NAILS = 200;
 const QUAKE_MAX_ROCKETS = 100;
 const QUAKE_MAX_CELLS = 100;
+const QUAKE_CHANGELEVEL_MIN_HEALTH = 50;
+const QUAKE_CHANGELEVEL_MAX_HEALTH = 100;
+const QUAKE_CHANGELEVEL_MIN_SHELLS = 25;
+const QUAKE_ARMOR_ITEM_FLAG_GREEN = 8192;
+const QUAKE_ARMOR_ITEM_FLAG_YELLOW = 16384;
+const QUAKE_ARMOR_ITEM_FLAG_RED = 32768;
+const QUAKE_ARMOR_ITEM_FLAGS =
+  QUAKE_ARMOR_ITEM_FLAG_GREEN | QUAKE_ARMOR_ITEM_FLAG_YELLOW | QUAKE_ARMOR_ITEM_FLAG_RED;
+const QUAKE_CHANGELEVEL_STRIPPED_ITEM_FLAGS =
+  65536 | // IT_SUPERHEALTH
+  131072 | // IT_KEY1
+  262144 | // IT_KEY2
+  524288 | // IT_INVISIBILITY
+  1048576 | // IT_INVULNERABILITY
+  2097152 | // IT_SUIT
+  4194304; // IT_QUAD
 const QUAKE_DEFAULT_WEAPONS: readonly QuakeWeaponId[] = ["axe", "shotgun"];
+const QUAKE_ALL_WEAPONS: readonly QuakeWeaponId[] = [
+  "axe",
+  "shotgun",
+  "supershotgun",
+  "nailgun",
+  "supernailgun",
+  "grenadelauncher",
+  "rocketlauncher",
+  "lightning",
+];
 
 export const QUAKE_WEAPON_ITEM_FLAGS: Record<QuakeWeaponId, number> = {
   shotgun: 1,
@@ -82,6 +108,19 @@ export interface QuakePlayerInventory {
   cells: number;
   keys: Set<QuakeKey>;
   powerups: Record<string, QuakeInventoryPowerupState>;
+}
+
+export interface QuakeLevelCarryoverParms {
+  health: number;
+  armor: number;
+  armorType: number;
+  itemFlags: number;
+  activeWeapon: QuakeWeaponId;
+  weapons: readonly QuakeWeaponId[];
+  shells: number;
+  nails: number;
+  rockets: number;
+  cells: number;
 }
 
 export interface QuakeInventoryDelta {
@@ -250,6 +289,133 @@ export function createInitialInventory(): QuakePlayerInventory {
   };
 }
 
+export function createQuakeNewLevelParms(): QuakeLevelCarryoverParms {
+  const initial = createInitialInventory();
+  return {
+    health: initial.health,
+    armor: initial.armor,
+    armorType: initial.armorType,
+    itemFlags: initial.itemFlags,
+    activeWeapon: initial.activeWeapon,
+    weapons: [...initial.weapons],
+    shells: initial.shells,
+    nails: initial.nails,
+    rockets: initial.rockets,
+    cells: initial.cells,
+  };
+}
+
+export function createQuakeChangelevelParms(inventory: QuakePlayerInventory): QuakeLevelCarryoverParms {
+  // Quake 1.06 client.qc SetChangeParms(): dead players reset via SetNewParms().
+  if (!Number.isFinite(inventory.health) || inventory.health <= 0) {
+    return createQuakeNewLevelParms();
+  }
+  const health = Math.max(
+    QUAKE_CHANGELEVEL_MIN_HEALTH,
+    Math.min(QUAKE_CHANGELEVEL_MAX_HEALTH, Math.round(inventory.health)),
+  );
+  const rawArmor = Number.isFinite(inventory.armor) ? Math.max(0, inventory.armor) : 0;
+  const rawArmorType = Number.isFinite(inventory.armorType) ? Math.max(0, inventory.armorType) : 0;
+  const armor = rawArmor > 0 && rawArmorType > 0 ? rawArmor : 0;
+  const armorType = armor > 0 ? Math.round(rawArmorType * 100) * 0.01 : 0;
+  const shells = Math.max(
+    QUAKE_CHANGELEVEL_MIN_SHELLS,
+    Math.min(QUAKE_MAX_SHELLS, Number.isFinite(inventory.shells) ? inventory.shells : QUAKE_CHANGELEVEL_MIN_SHELLS),
+  );
+  const nails = Math.max(0, Math.min(QUAKE_MAX_NAILS, Number.isFinite(inventory.nails) ? inventory.nails : 0));
+  const rockets = Math.max(0, Math.min(QUAKE_MAX_ROCKETS, Number.isFinite(inventory.rockets) ? inventory.rockets : 0));
+  const cells = Math.max(0, Math.min(QUAKE_MAX_CELLS, Number.isFinite(inventory.cells) ? inventory.cells : 0));
+
+  const weaponsSet = new Set<QuakeWeaponId>();
+  for (const weapon of QUAKE_ALL_WEAPONS) {
+    if (inventory.weapons.has(weapon) || (inventory.itemFlags & QUAKE_WEAPON_ITEM_FLAGS[weapon]) !== 0) {
+      weaponsSet.add(weapon);
+    }
+  }
+  if (weaponsSet.size === 0) {
+    for (const weapon of QUAKE_DEFAULT_WEAPONS) weaponsSet.add(weapon);
+  }
+
+  let itemFlags = Number.isFinite(inventory.itemFlags) ? inventory.itemFlags : 0;
+  itemFlags &= ~QUAKE_CHANGELEVEL_STRIPPED_ITEM_FLAGS;
+  for (const state of Object.values(inventory.powerups)) {
+    itemFlags &= ~state.itemFlag;
+  }
+  itemFlags = syncQuakeArmorItemFlags(itemFlags, armor, armorType);
+  for (const weapon of weaponsSet) {
+    itemFlags |= QUAKE_WEAPON_ITEM_FLAGS[weapon];
+  }
+
+  const candidate: QuakePlayerInventory = {
+    health,
+    armor,
+    armorType,
+    itemFlags,
+    activeWeapon: "shotgun",
+    weapons: weaponsSet,
+    shells,
+    nails,
+    rockets,
+    cells,
+    keys: new Set(),
+    powerups: {},
+  };
+  const activeWeapon = weaponsSet.has(inventory.activeWeapon)
+    ? inventory.activeWeapon
+    : quakeBestInventoryWeapon(candidate);
+
+  return {
+    health,
+    armor,
+    armorType,
+    itemFlags,
+    activeWeapon,
+    weapons: [...weaponsSet],
+    shells,
+    nails,
+    rockets,
+    cells,
+  };
+}
+
+export function createInventoryFromChangelevelParms(
+  parms: QuakeLevelCarryoverParms | null | undefined,
+  options: { targetMapName?: string } = {},
+): QuakePlayerInventory {
+  // Quake 1.06 client.qc DecodeLevelParms(): returning to maps/start.bsp resets via SetNewParms().
+  if (!parms || options.targetMapName?.trim().toLowerCase() === "start") {
+    return createInitialInventory();
+  }
+  const normalized = createQuakeChangelevelParms({
+    health: parms.health,
+    armor: parms.armor,
+    armorType: parms.armorType,
+    itemFlags: parms.itemFlags,
+    activeWeapon: parms.activeWeapon,
+    weapons: new Set(parms.weapons),
+    shells: parms.shells,
+    nails: parms.nails,
+    rockets: parms.rockets,
+    cells: parms.cells,
+    keys: new Set(),
+    powerups: {},
+  });
+  return {
+    health: normalized.health,
+    armor: normalized.armor,
+    armorType: normalized.armorType,
+    itemFlags: normalized.itemFlags,
+    activeWeapon: normalized.activeWeapon,
+    weapons: new Set(normalized.weapons),
+    shells: normalized.shells,
+    nails: normalized.nails,
+    rockets: normalized.rockets,
+    cells: normalized.cells,
+    keys: new Set(),
+    powerups: {},
+  };
+}
+
 export function createQuakeHudElements(sources: QuakeHudElementSources): QuakeHudElements {
   const elements: QuakeHudElements = {
     root: sources.root,
@@ -299,6 +465,7 @@ export function applyQuakeInventoryDelta(inventory: QuakePlayerInventory, delta:
     } else {
       inventory.armor = Math.max(inventory.armor, delta.armor);
     }
+    inventory.itemFlags = syncQuakeArmorItemFlags(inventory.itemFlags, inventory.armor, inventory.armorType);
   }
   inventory.shells = Math.min(QUAKE_MAX_SHELLS, inventory.shells + (delta.shells ?? 0));
   inventory.nails = Math.min(QUAKE_MAX_NAILS, inventory.nails + (delta.nails ?? 0));
@@ -399,7 +566,10 @@ export function applyQuakeDamageToInventory(
       inventory.armorType = 0;
     }
     inventory.armor = Math.max(0, inventory.armor - armorDamage);
-    if (inventory.armor <= 0) inventory.armorType = 0;
+    if (inventory.armor <= 0) {
+      inventory.armorType = 0;
+      inventory.itemFlags = syncQuakeArmorItemFlags(inventory.itemFlags, 0, 0);
+    }
   }
 
   const healthDamage = options.applyHealth === false
@@ -549,6 +719,18 @@ function setExclusiveHudSlot(
 function setHudSlotActive(element: HTMLElement | undefined, active: boolean): void {
   if (!element || element.hidden === !active) return;
   element.hidden = !active;
+}
+
+function quakeArmorItemFlag(armorType: number): number {
+  if (armorType >= 0.8) return QUAKE_ARMOR_ITEM_FLAG_RED;
+  if (armorType >= 0.6) return QUAKE_ARMOR_ITEM_FLAG_YELLOW;
+  if (armorType > 0) return QUAKE_ARMOR_ITEM_FLAG_GREEN;
+  return 0;
+}
+
+function syncQuakeArmorItemFlags(itemFlags: number, armor: number, armorType: number): number {
+  const cleared = itemFlags & ~QUAKE_ARMOR_ITEM_FLAGS;
+  return armor > 0 && armorType > 0 ? cleared | quakeArmorItemFlag(armorType) : cleared;
 }
 
 function quakeHudArmorSlot(armorType: number): QuakeHudSlotId {

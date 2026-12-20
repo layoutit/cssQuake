@@ -25,6 +25,7 @@ export interface QuakeTriggersControllerOptions {
 
 export interface QuakeTriggersController {
   clear: () => void;
+  clearUsedTrigger?: (entityIndex: number) => void;
   debugStats: () => QuakeTriggersDebugStats;
   resetActive: () => void;
   setActive: (triggers: QuakeTouchedTrigger[]) => void;
@@ -68,6 +69,10 @@ export function createQuakeTriggersController(options: QuakeTriggersControllerOp
     activeTriggers = new Set();
     lastOrigin = null;
     setActiveKey("");
+  };
+
+  const clearUsedTrigger = (entityIndex: number): void => {
+    usedTriggers.delete(entityIndex);
   };
 
   const setActive = (triggers: QuakeTouchedTrigger[]): void => {
@@ -211,6 +216,7 @@ export function createQuakeTriggersController(options: QuakeTriggersControllerOp
 
   return {
     clear,
+    clearUsedTrigger,
     debugStats: () => ({
       activeTriggerIndexes: sortedTriggerIndexes(activeTriggers),
       activeTeleporterIndexes: sortedTriggerIndexes(activeTeleportersUntil),

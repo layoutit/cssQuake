@@ -1544,6 +1544,7 @@ const quakeRoute = createQuakeRouteFlow<QuakeCssView>({
   loadMap: loadQuakeMap,
   mapExists: quakeAssetCatalog.mapExists,
   menuEnabled: QUAKE_MENU_ENABLED,
+  onBeforeRouteChange: clearQuakeLevelComplete,
   compactMultiplayerInviteMapName: quakeMultiplayerMapNameForCompactInvite,
   setAssetsRegenerating: setQuakeAssetsRegenerating,
   setGameplayStarted: setQuakeGameplayStarted,
@@ -1833,6 +1834,7 @@ const quakePowerups = createQuakePowerupFlow({
       currentResult &&
       !quakeAppLoading &&
       !quakePlayerDead &&
+      !isQuakeLevelTransitionActive() &&
       !isQuakeGamePaused()
     ) {
       quakeSceneMount.resetDrownState();
@@ -2150,7 +2152,7 @@ function quakeWeaponFireSoundEvent(weapon: QuakeWeaponFireSoundId): QuakeSoundEv
 player = createQuakePlayerController({
   activateSolidTouch,
   canUseGameplayInput: canUseQuakeGameplayInput,
-  canTakeDamage: () => !quakeDamageDisabled && !quakePlayerDead,
+  canTakeDamage: () => !quakeDamageDisabled && !quakePlayerDead && !isQuakeLevelTransitionActive(),
   controls,
   getPitch: () => 90 - (scene.camera.state.rotX ?? 90),
   getYaw: () => scene.camera.state.rotY ?? 270,
@@ -2421,11 +2423,13 @@ quakeEntityActivation = createQuakeEntityActivationFlow({
   addBodyClasses: addQuakeBodyClasses,
   audio,
   clearAttackInput: quakePointerGameplay.clearAttackInput,
+  clearLevelComplete: clearQuakeLevelComplete,
   clearWaterTint: () => quakeHudFlow.setWaterTint(null),
   currentCollisionWorld: () => currentCollisionWorld,
   currentGameLogic: () => currentResult?.gameLogic,
   entities: () => entityByIndex,
   getOrigin: () => controls.getOrigin(),
+  isMultiplayerActive: () => QUAKE_MULTIPLAYER_ENABLED,
   intermission: {
     show: () => {
       quakeIntermission.show(quakeLevelStats.freeze());
@@ -2436,6 +2440,10 @@ quakeEntityActivation = createQuakeEntityActivationFlow({
   loadMap: loadQuakeMap,
   mapExists: quakeAssetCatalog.mapExists,
   movers,
+  onLevelCompleteCleanup: () => {
+    quakePowerups.clearMegahealthRot();
+    quakePowerups.clearPowerups();
+  },
   onSecretActivated: (entity) => quakeLevelStats.markSecret(entity.index),
   pickups: getPickups(),
   player: getPlayer,
@@ -2472,6 +2480,10 @@ quakePlayerLifecycle = createQuakePlayerLifecycleFlow({
   clearDeathOverlay: () => quakeLoading.clearDeathOverlay(),
   clearDebugFlyInput: quakeDebugFly.clearInput,
   clearGameRoute: clearQuakeGameRoute,
+  clearIntermission: () => {
+    quakeIntermission.clear();
+    syncQuakeInteractionPresentation();
+  },
   clearLevelLoadTimer: clearQuakeLevelLoadTimer,
   clearMegahealthRot: () => quakePowerups.clearMegahealthRot(),
   clearMobileMoveInput: quakePointerGameplay.clearMobileMoveInput,
@@ -2926,7 +2938,6 @@ function clearQuakeLevelLoadTimer(): void {
 }
 
 function clearQuakeLevelComplete(): void {
-  quakeIntermission.clear();
   quakePlayerLifecycle.clearLevelComplete();
   syncQuakeInteractionPresentation();
 }
@@ -5587,6 +5598,7 @@ const quakeMapLoader = createQuakeAppMapLoader<QuakeCssView, QuakeViewmodelModel
   isDisposed: () => quakeAppDisposed,
   mapLoadView: quakeMapLoadView,
   mountScene: quakeSceneMount.mountScene,
+  onBeforeLoadStart: clearQuakeLevelComplete,
   onCurrentMapChange: (mapName) => {
     currentMapName = mapName;
     menu.setCurrentLevel(mapName);
@@ -5596,7 +5608,7 @@ const quakeMapLoader = createQuakeAppMapLoader<QuakeCssView, QuakeViewmodelModel
   onLoadSettled: () => quakeRoute.flushPendingPopState(),
   preloadMapAssets: preloadQuakeMapModelRenderBundleAssets,
   preloadSceneAssets: preloadQuakeSceneModelRenderBundleAssets,
-  preloadWeapon: (progress) => quakeViewmodelAssets.preload(progress),
+  preloadWeapon: (progress, activeWeapon) => quakeViewmodelAssets.preloadForWeapon(progress, activeWeapon),
   resumeGameplayAfterMapLoad: resumeQuakeGameplayAfterMapLoad,
   sceneUrl: quakeSceneUrlForCurrentMode,
   setGameplayStarted: setQuakeGameplayStarted,
@@ -5629,7 +5641,7 @@ const quakeInput = createQuakeAppInputController({
   menuIsPanelOpen: () => menu.isMenuPanelOpen(),
   parentKeyRelay: quakeGameplayInput.parentKeyRelay,
   requestIntermissionAdvance: requestQuakeIntermissionAdvanceFromKey,
-  shouldOpenMainMenuOnEscape: shouldOpenQuakeMainMenuOnControlsEnd,
+  shouldOpenMainMenuOnEscape: () => quakePlayerLifecycle.shouldOpenMainMenuOnEscape(),
   shouldPreventGameplayKeyDefault: quakeGameplayInput.shouldPreventGameplayKeyDefault,
   showMainMenu: () => menu.showMainMenu(),
   syncViewmodelTransform: () => viewmodel.syncTransform(),

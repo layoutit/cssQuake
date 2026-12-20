@@ -20,8 +20,11 @@ import { markQuakeTrace } from "./debug/traceMarks";
 import {
   applyQuakeDamageToInventory,
   createInitialInventory,
+  createInventoryFromChangelevelParms,
+  createQuakeChangelevelParms,
   type QuakeInventoryPowerupState,
   type QuakeKey,
+  type QuakeLevelCarryoverParms,
   type QuakePlayerInventory,
   type QuakeWeaponId,
 } from "./hud";
@@ -216,7 +219,7 @@ export interface QuakePlayerController {
   isGameplayPaused: () => boolean;
   pauseHazards: () => void;
   push: (velocity: Vec3) => boolean;
-  resetInventory: () => void;
+  resetInventory: (carryover?: QuakeLevelCarryoverParms | null, options?: { targetMapName?: string }) => void;
   resetForSceneDispose: () => void;
   restoreProgress: (snapshot: QuakePlayerProgressSnapshot) => void;
   respawn: () => void;
@@ -298,6 +301,7 @@ export interface QuakePlayerProgressSnapshot {
   groundZ: number;
   inventory: QuakePlayerInventoryProgressSnapshot;
   lastGroundEntityIndex: number | null;
+  levelEntryCarryover?: QuakeLevelCarryoverParms | null;
   origin: [number, number, number];
 }
 
@@ -365,6 +369,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     gravity: 0,
   };
   let inventory = createInitialInventory();
+  let levelEntryCarryover: QuakeLevelCarryoverParms | null = null;
   let nextDamageAt = 0;
   let hazardTimer: number | null = null;
   let hazardTimerDueAt: number | null = null;
@@ -378,8 +383,26 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
 
   const gameplayPaused = (): boolean => options.isGameplayPaused?.() === true;
 
-  const resetInventory = (): void => {
-    inventory = createInitialInventory();
+  const normalizeLevelCarryover = (
+    carryover: QuakeLevelCarryoverParms | null | undefined,
+    resetOptions: { targetMapName?: string } = {},
+  ): QuakeLevelCarryoverParms | null => {
+    if (!carryover || resetOptions.targetMapName?.trim().toLowerCase() === "start") {
+      return null;
+    }
+    const normalizedInventory = createInventoryFromChangelevelParms(carryover, resetOptions);
+    return createQuakeChangelevelParms(normalizedInventory);
+  };
+
+  const resetInventory = (
+    carryover: QuakeLevelCarryoverParms | null = null,
+    resetOptions: { targetMapName?: string } = {},
+  ): void => {
+    const normalized = normalizeLevelCarryover(carryover, resetOptions);
+    levelEntryCarryover = normalized;
+    inventory = normalized
+      ? createInventoryFromChangelevelParms(normalized, resetOptions)
+      : createInitialInventory();
     options.onInventoryChanged();
   };
 
@@ -456,6 +479,9 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     groundZ: currentGroundZ,
     inventory: snapshotInventoryProgress(),
     lastGroundEntityIndex,
+    levelEntryCarryover: levelEntryCarryover
+      ? { ...levelEntryCarryover, weapons: [...levelEntryCarryover.weapons] }
+      : null,
     origin: [...lastValidOrigin] as [number, number, number],
   });
 
@@ -478,6 +504,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     currentCrouching = Boolean(snapshot.crouching);
     currentGrounded = snapshot.grounded !== false;
     lastGroundEntityIndex = Number.isInteger(snapshot.lastGroundEntityIndex) ? snapshot.lastGroundEntityIndex : null;
+    levelEntryCarryover = normalizeLevelCarryover(snapshot.levelEntryCarryover);
     inventory = restoreInventoryProgress(snapshot.inventory);
     options.onHazardState(null);
     const origin = quakeProgressVec3(snapshot.origin, lastValidOrigin);
@@ -559,6 +586,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     stopFalling();
     stopPush();
     stopDeathToss();
+    levelEntryCarryover = null;
     inventory = createInitialInventory();
     standingEyeHeight = 1.72;
     currentEyeHeight = standingEyeHeight;
@@ -868,7 +896,10 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     stopFalling();
     stopPush();
     stopDeathToss();
-    resetInventory();
+    inventory = levelEntryCarryover
+      ? createInventoryFromChangelevelParms(levelEntryCarryover)
+      : createInitialInventory();
+    options.onInventoryChanged();
     options.onHazardState(null);
     options.onRespawn(scene, lastValidOrigin);
     spawn(scene.spawn);

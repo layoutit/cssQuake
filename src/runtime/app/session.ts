@@ -1,5 +1,6 @@
 import { createQuakeSceneFromPreparedScene } from "../../prepare/scene";
 import type { QuakePreparedScene, QuakeScene } from "../../types/quake";
+import type { QuakeLevelCarryoverParms, QuakeWeaponId } from "../hud";
 import {
   QUAKE_ASSETS_REGENERATING_ACTION,
   quakeLoadingProgressGroup,
@@ -39,6 +40,7 @@ export interface QuakeAssetManifest {
 }
 
 export interface QuakeMapLoadOptions {
+  carryoverInventory?: QuakeLevelCarryoverParms | null;
   loadingStatus?: string;
   preserveLoadingConsole?: boolean;
   urlMode?: QuakeUrlUpdateMode;
@@ -62,12 +64,17 @@ export interface QuakeAppMapLoaderOptions<TView, TWeapon = unknown> {
   hasPendingNavigation?(): boolean;
   isDisposed(): boolean;
   mapLoadView(options: QuakeMapLoadOptions): TView | null;
-  mountScene(scene: QuakeScene, onBeforeMount?: () => void): void;
+  mountScene(
+    scene: QuakeScene,
+    onBeforeMount?: () => void,
+    mountOptions?: { carryoverInventory?: QuakeLevelCarryoverParms | null; mapName?: string },
+  ): void;
+  onBeforeLoadStart?(): void;
   onCurrentMapChange(mapName: string): void;
   onLoadSettled?(): void;
   preloadMapAssets(mapName: string, progress: QuakeLoadingProgressTracker): Promise<void>;
   preloadSceneAssets(scene: QuakeScene, progress: QuakeLoadingProgressTracker): Promise<void>;
-  preloadWeapon(progress: QuakeLoadingProgressTracker): Promise<TWeapon>;
+  preloadWeapon(progress: QuakeLoadingProgressTracker, activeWeapon?: QuakeWeaponId | null): Promise<TWeapon>;
   resumeGameplayAfterMapLoad(): void;
   sceneUrl(mapName: string): string | undefined;
   setGameplayStarted(started: boolean): void;
@@ -280,12 +287,13 @@ export function createQuakeAppMapLoader<TView, TWeapon = unknown>(
           };
         },
       };
+      options.onBeforeLoadStart?.();
       options.setLoading(true, loadingStatus, { preserveConsole: loadOptions.preserveLoadingConsole });
+      const effectiveCarryover = nextMapName === "start" ? null : (loadOptions.carryoverInventory ?? null);
       let weaponPromise: Promise<TWeapon> | null = null;
-      let shouldFlushPending = false;
       try {
         const scenePromise = options.fetchScene(url, nextMapName, progress);
-        weaponPromise = options.preloadWeapon(progress);
+        weaponPromise = options.preloadWeapon(progress, effectiveCarryover?.activeWeapon ?? null);
         // Prevent unhandled rejections if this load is superseded or fails before readiness awaits weaponPromise.
         weaponPromise.catch(() => undefined);
         const scene = await scenePromise;
@@ -296,14 +304,16 @@ export function createQuakeAppMapLoader<TView, TWeapon = unknown>(
         if (isStale()) return false;
         if (options.hasPendingNavigation?.()) {
           options.setLoading(false);
-          shouldFlushPending = true;
           return false;
         }
-        options.mountScene(scene, () => options.onCurrentMapChange(nextMapName));
+        options.mountScene(
+          scene,
+          () => options.onCurrentMapChange(nextMapName),
+          { carryoverInventory: effectiveCarryover, mapName: nextMapName },
+        );
         if (isStale()) return false;
         if (options.hasPendingNavigation?.()) {
           options.setLoading(false);
-          shouldFlushPending = true;
           return false;
         }
         const routeView = options.mapLoadView(loadOptions);
@@ -314,7 +324,6 @@ export function createQuakeAppMapLoader<TView, TWeapon = unknown>(
         if (isStale()) return false;
         if (options.hasPendingNavigation?.()) {
           options.setLoading(false);
-          shouldFlushPending = true;
           return false;
         }
         if (loadOptions.resumeGameplay) options.resumeGameplayAfterMapLoad();
@@ -324,7 +333,6 @@ export function createQuakeAppMapLoader<TView, TWeapon = unknown>(
         if (isStale()) return false;
         options.setLoading(false);
         if (options.hasPendingNavigation?.()) {
-          shouldFlushPending = true;
           return false;
         }
         throw error;

@@ -56,6 +56,7 @@ import {
   quakeContentsDamageForWaterLevel,
   quakeContentsIsLiquid,
   quakePlayerWaterLevel,
+  quakePlayerWaterState,
   type QuakeHazardDamage,
 } from "./runtime/hazards";
 import {
@@ -1343,7 +1344,7 @@ const quakeLoopbackTrustedSceneMovement = {
       },
     traceUse: (start: Vec3, end: Vec3) => currentCollisionWorld?.traceUse?.(start, end) ?? null,
   },
-  playerEyeHeight: QUAKE_PLAYER_VIEW_Z,
+  playerEyeHeight: QUAKE_PLAYER_VIEW_Z - QUAKE_PLAYER_MINS_Z,
 };
 const quakeMultiplayerSession = QUAKE_MULTIPLAYER_ENABLED
   ? QUAKE_MULTIPLAYER_TRANSPORT === "party"
@@ -1632,13 +1633,11 @@ const quakeDebugRecordingSnapshot = createQuakeDebugRecordingSnapshotFlow({
   hazards: () => {
     const origin = getPlayer().currentOrigin();
     const eyeHeight = getPlayer().eyeHeight();
-    const contentsPoint: Vec3 = [
-      origin[0],
-      origin[1],
-      origin[2] - eyeHeight + 2 * QUAKE_COLLISION_UNIT_SCALE,
-    ];
-    const playerContents = currentCollisionWorld?.contentsAt?.(contentsPoint) ?? null;
-    const playerWaterLevel = quakePlayerWaterLevel(currentCollisionWorld?.contentsAt, origin, eyeHeight);
+    const { contents: playerContents, waterLevel: playerWaterLevel } = quakePlayerWaterState(
+      currentCollisionWorld?.contentsAt,
+      origin,
+      eyeHeight,
+    );
     const contentsHazard = quakeContentsDamageForWaterLevel(playerContents, playerWaterLevel);
     return {
       ...quakePointHazards.counts(),

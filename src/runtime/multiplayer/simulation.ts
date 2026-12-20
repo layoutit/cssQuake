@@ -1,6 +1,6 @@
 import type { QuakeCollisionWorld } from "../collision";
 import {
-  QUAKE_COLLISION_UNIT_SCALE,
+  COLLISION_EPSILON,
   QUAKE_PLAYER_MINS_Z,
   QUAKE_PLAYER_VIEW_Z,
 } from "../constants";
@@ -8,15 +8,17 @@ import {
   QUAKE_CONTENTS_WATER,
   QUAKE_CONTENTS_LAVA,
   QUAKE_CONTENTS_SLIME,
-  quakePlayerWaterLevel,
+  quakePlayerWaterState,
 } from "../hazards";
-import { quakePlayerFallDamageFromVelocityZ } from "../playerPhysics";
+import {
+  QUAKE_PMOVE_WATER_DAMPING,
+  quakePlayerFallDamageFromVelocityZ,
+} from "../playerPhysics";
 import { quakeMultiplayerAdvancePlayerWithInputResult } from "./movement";
 import type {
   QuakeMultiplayerAuthoritativePlayerState,
   QuakeMultiplayerFireIntent,
   QuakeMultiplayerLocalInputIntent,
-  QuakeMultiplayerVec3,
 } from "./protocol";
 
 export const QUAKE_MULTIPLAYER_ROOM_SIMULATION_TICK_MS = 50;
@@ -32,7 +34,7 @@ export const QUAKE_MULTIPLAYER_DROWN_INITIAL_DAMAGE = 2;
 export const QUAKE_MULTIPLAYER_LAVA_DAMAGE_INTERVAL_MS = 200;
 export const QUAKE_MULTIPLAYER_LIQUID_RADSUIT_DAMAGE_INTERVAL_MS = 1000;
 export const QUAKE_MULTIPLAYER_SLIME_DAMAGE_INTERVAL_MS = 1000;
-export const QUAKE_MULTIPLAYER_WATER_VELOCITY_DAMPING = 0.8;
+export const QUAKE_MULTIPLAYER_WATER_VELOCITY_DAMPING = QUAKE_PMOVE_WATER_DAMPING;
 
 export interface QuakeMultiplayerRoomPlayerSimulationState {
   airFinishedAt: number;
@@ -40,6 +42,7 @@ export interface QuakeMultiplayerRoomPlayerSimulationState {
   drownPainFinishedAt?: number;
   playerId: string;
   grounded: boolean;
+  jumpReleased?: boolean;
   floorZ?: number;
   fallVelocityZ?: number;
   acceptedInputHistory: readonly QuakeMultiplayerLocalInputIntent[];
@@ -224,6 +227,7 @@ export function pauseQuakeMultiplayerRoomPlayerSimulation(
 ): QuakeMultiplayerRoomPlayerSimulationState {
   return {
     ...state,
+    jumpReleased: true,
     lastAcceptedInput: undefined,
     lastSimulatedAt: now,
     pendingInputs: [],
@@ -259,17 +263,21 @@ export function advanceQuakeMultiplayerRoomPlayerSimulation(
     const simulatedAt = nextState.lastSimulatedAt + tickMs;
     const selected = selectInputForSimulationTick(nextPlayer, nextState, simulatedAt, maxInputHoldMs);
     const pendingInputs = selected.pendingInputs;
+    const hasMovementCollision =
+      typeof options.collisionWorld?.floorAt === "function" &&
+      typeof options.collisionWorld?.resolve === "function";
     const tickInput = selected.input
       ? {
           ...quakeMultiplayerInputAfterTeleportBackpedalLock(selected.input, nextState, simulatedAt),
           dt: tickMs / 1000,
         }
-      : options.collisionWorld && !nextState.grounded
+      : nextPlayer.alive && hasMovementCollision && (!nextState.grounded || quakeMultiplayerPlayerHasVelocity(nextPlayer.velocity))
         ? createQuakeMultiplayerIdleInput(nextPlayer, nextState, simulatedAt, tickMs)
         : null;
     let lastAcceptedInput = nextState.lastAcceptedInput;
     let lastAcceptedInputSequence = nextState.lastAcceptedInputSequence;
     let grounded = nextState.grounded;
+    let jumpReleased = nextState.jumpReleased ?? true;
     let floorZ = nextState.floorZ;
     let fallVelocityZ = nextState.fallVelocityZ;
 
@@ -279,13 +287,17 @@ export function advanceQuakeMultiplayerRoomPlayerSimulation(
       const advanced = quakeMultiplayerAdvancePlayerWithInputResult(nextPlayer, tickInput, {
         now: simulatedAt,
         maxDt: tickMs / 1000,
-        collisionWorld: options.collisionWorld,
+        collisionWorld: hasMovementCollision ? options.collisionWorld : null,
         grounded: nextState.grounded,
+        jumpReleased,
         currentGroundZ: nextState.floorZ,
         playerEyeHeight: options.playerEyeHeight,
       });
       nextPlayer = advanced.player;
       grounded = advanced.grounded ?? grounded;
+      if (selected.input) {
+        jumpReleased = !tickInput.buttons.jump;
+      }
       floorZ = advanced.groundZ ?? floorZ;
       if (!wasGrounded && grounded) {
         const landingVelocityZ = incomingVelocityZ < 0 ? incomingVelocityZ : (fallVelocityZ ?? 0);
@@ -307,7 +319,7 @@ export function advanceQuakeMultiplayerRoomPlayerSimulation(
       } else {
         fallVelocityZ = nextPlayer.velocity[2] < 0 ? nextPlayer.velocity[2] : undefined;
       }
-      if (selected.consumesInput) {
+      if (selected.consumesInput && selected.input) {
         lastAcceptedInput = selected.input;
         lastAcceptedInputSequence = selected.input.inputSequence;
         if (!consumedInputSequences.includes(selected.input.inputSequence)) {
@@ -324,12 +336,6 @@ export function advanceQuakeMultiplayerRoomPlayerSimulation(
     });
     nextState = hazard.state;
     hazardDamages.push(...hazard.damages);
-    nextPlayer = quakeMultiplayerPlayerWithWaterMoveVelocityDamping(nextPlayer, {
-      collisionWorld: options.collisionWorld,
-      dt: tickMs / 1000,
-      playerEyeHeight: options.playerEyeHeight,
-      simulatedAt,
-    });
 
     const { fallVelocityZ: _previousFallVelocityZ, ...stateWithoutFallVelocity } = nextState;
     nextState = {
@@ -337,6 +343,7 @@ export function advanceQuakeMultiplayerRoomPlayerSimulation(
       ...(floorZ !== undefined ? { floorZ } : {}),
       ...(fallVelocityZ !== undefined ? { fallVelocityZ } : {}),
       grounded,
+      jumpReleased,
       lastAcceptedInput,
       lastAcceptedInputSequence,
       lastSimulatedAt: simulatedAt,
@@ -456,9 +463,9 @@ function quakeMultiplayerWaterMoveHazardDamagesForTick(
     options.playerEyeHeight,
     QUAKE_PLAYER_VIEW_Z - QUAKE_PLAYER_MINS_Z,
   );
-  const waterLevel = quakePlayerWaterLevel(
+  const { contents, waterLevel } = quakePlayerWaterState(
     contentsAt,
-    player.origin as QuakeMultiplayerVec3,
+    player.origin,
     playerEyeHeight,
   );
   const damages: QuakeMultiplayerRoomHazardDamage[] = [];
@@ -491,7 +498,6 @@ function quakeMultiplayerWaterMoveHazardDamagesForTick(
   if (waterLevel <= 0) {
     return { damages, state: quakeMultiplayerStateWithoutLiquidDamageTimer(nextState) };
   }
-  const contents = contentsAt(quakeMultiplayerLiquidContentsPoint(player.origin, playerEyeHeight));
   const nextDamageAt = nextState.nextLiquidDamageAt ?? -Infinity;
   if (options.simulatedAt <= nextDamageAt) return { damages, state: nextState };
   if (contents === QUAKE_CONTENTS_LAVA) {
@@ -535,37 +541,12 @@ function quakeMultiplayerNextDrownDamage(previous: number): number {
   return damage > 15 ? 10 : damage;
 }
 
-function quakeMultiplayerPlayerWithWaterMoveVelocityDamping(
-  player: QuakeMultiplayerAuthoritativePlayerState,
-  options: {
-    collisionWorld?: Pick<QuakeCollisionWorld, "contentsAt"> | null;
-    dt: number;
-    playerEyeHeight?: number;
-    simulatedAt: number;
-  },
-): QuakeMultiplayerAuthoritativePlayerState {
-  const contentsAt = options.collisionWorld?.contentsAt;
-  if (!player.alive || !contentsAt || !Number.isFinite(options.dt) || options.dt <= 0) return player;
-  const playerEyeHeight = normalizePositiveNumber(
-    options.playerEyeHeight,
-    QUAKE_PLAYER_VIEW_Z - QUAKE_PLAYER_MINS_Z,
+function quakeMultiplayerPlayerHasVelocity(velocity: readonly [number, number, number]): boolean {
+  return (
+    Math.abs(velocity[0]) > COLLISION_EPSILON ||
+    Math.abs(velocity[1]) > COLLISION_EPSILON ||
+    Math.abs(velocity[2]) > COLLISION_EPSILON
   );
-  const waterLevel = quakePlayerWaterLevel(
-    contentsAt,
-    player.origin as QuakeMultiplayerVec3,
-    playerEyeHeight,
-  );
-  if (waterLevel <= 0) return player;
-  const scale = 1 - QUAKE_MULTIPLAYER_WATER_VELOCITY_DAMPING * waterLevel * options.dt;
-  return {
-    ...player,
-    velocity: [
-      player.velocity[0] * scale,
-      player.velocity[1] * scale,
-      player.velocity[2] * scale,
-    ],
-    updatedAt: options.simulatedAt,
-  };
 }
 
 function quakeMultiplayerStateWithoutLiquidDamageTimer(
@@ -584,16 +565,5 @@ function quakeMultiplayerFallDamageBlockedByWater(
   const contentsAt = collisionWorld?.contentsAt;
   if (!contentsAt) return false;
   const eyeHeight = normalizePositiveNumber(playerEyeHeight, QUAKE_PLAYER_VIEW_Z - QUAKE_PLAYER_MINS_Z);
-  return contentsAt(quakeMultiplayerLiquidContentsPoint(player.origin, eyeHeight)) === QUAKE_CONTENTS_WATER;
-}
-
-function quakeMultiplayerLiquidContentsPoint(
-  origin: QuakeMultiplayerVec3,
-  playerEyeHeight: number,
-): QuakeMultiplayerVec3 {
-  return [
-    origin[0],
-    origin[1],
-    origin[2] - playerEyeHeight + 2 * QUAKE_COLLISION_UNIT_SCALE,
-  ];
+  return quakePlayerWaterState(contentsAt, player.origin, eyeHeight).contents === QUAKE_CONTENTS_WATER;
 }

@@ -2,6 +2,7 @@ import {
   GROUND_SNAP,
   QUAKE_COLLISION_UNIT_SCALE,
 } from "../constants";
+import { quakePlayerWaterState } from "../hazards";
 import {
   QUAKE_PMOVE_DT_CLAMP,
   QUAKE_PMOVE_EDGE_DISTANCE,
@@ -33,10 +34,11 @@ export interface QuakeMultiplayerInputAdvanceOptions {
   now: number;
   maxDt?: number;
   frictionScale?: number;
-  collisionWorld?: Pick<QuakeCollisionWorld, "floorAt" | "resolve"> | null;
+  collisionWorld?: (Pick<QuakeCollisionWorld, "floorAt" | "resolve"> & Partial<Pick<QuakeCollisionWorld, "contentsAt">>) | null;
   currentGroundZ?: number;
   grounded?: boolean;
   gravity?: number;
+  jumpReleased?: boolean;
   jumpVelocity?: number;
   playerEyeHeight?: number;
 }
@@ -92,6 +94,13 @@ export function quakeMultiplayerAdvancePlayerWithInputResult(
   const velocity: [number, number, number] = collisionWorld
     ? [next.velocity[0], next.velocity[1], next.velocity[2]]
     : [next.velocity[0], next.velocity[1], 0];
+  const waterMove = collisionWorld?.contentsAt
+    ? quakePlayerWaterState(collisionWorld.contentsAt, next.origin, playerEyeHeight)
+    : undefined;
+  const jumpReleased = options.jumpReleased ?? true;
+  const jumpCommand = collisionWorld
+    ? input.buttons.jump && (jumpReleased || (waterMove?.waterLevel ?? 0) >= 2)
+    : false;
   const frictionScale = options.frictionScale ??
     (collisionWorld && grounded
       ? quakeMultiplayerEdgeFriction(collisionWorld, next.origin, playerEyeHeight, velocity)
@@ -101,7 +110,7 @@ export function quakeMultiplayerAdvancePlayerWithInputResult(
     {
       forwardMove: clampQuakeMultiplayerMoveIntent(input.move.forward),
       sideMove: clampQuakeMultiplayerMoveIntent(input.move.side),
-      jump: collisionWorld ? input.buttons.jump : false,
+      jump: jumpCommand,
       yawDegrees: rotY,
     },
     grounded,
@@ -109,9 +118,10 @@ export function quakeMultiplayerAdvancePlayerWithInputResult(
     collisionWorld ? normalizePositiveNumber(options.gravity, QUAKE_MULTIPLAYER_DEFAULT_GRAVITY) : 0,
     collisionWorld ? normalizePositiveNumber(options.jumpVelocity, QUAKE_MULTIPLAYER_DEFAULT_JUMP_VELOCITY) : 0,
     frictionScale,
+    waterMove,
   );
 
-  const target: QuakeMultiplayerVec3 = [
+  const target: [number, number, number] = [
     next.origin[0] + velocity[0] * dt,
     next.origin[1] + velocity[1] * dt,
     collisionWorld ? next.origin[2] + velocity[2] * dt : next.origin[2],
@@ -129,11 +139,12 @@ export function quakeMultiplayerAdvancePlayerWithInputResult(
     return { player: next };
   }
 
-  let resolved = collisionWorld.resolve(target, next.origin, playerEyeHeight, currentGroundZ, !physicsGrounded);
+  const origin: [number, number, number] = [next.origin[0], next.origin[1], next.origin[2]];
+  let resolved = collisionWorld.resolve(target, origin, playerEyeHeight, currentGroundZ, !physicsGrounded);
   if (!physicsGrounded && velocity[2] > 0 && resolved.grounded) {
     resolved = {
       ...resolved,
-      origin: target,
+      origin: [resolved.origin[0], resolved.origin[1], target[2]],
       groundZ: currentGroundZ,
       grounded: false,
     };
@@ -143,9 +154,9 @@ export function quakeMultiplayerAdvancePlayerWithInputResult(
   const actualDeltaY = resolved.origin[1] - next.origin[1];
   const actualDeltaZ = resolved.origin[2] - next.origin[2];
   const intendedDeltaZ = target[2] - next.origin[2];
-  const nextVelocity: QuakeMultiplayerVec3 = dt > 0
-    ? [actualDeltaX / dt, actualDeltaY / dt, actualDeltaZ / dt]
-    : velocity;
+  const nextVelocity: [number, number, number] = dt > 0
+    ? [actualDeltaX / dt, actualDeltaY / dt, velocity[2]]
+    : [velocity[0], velocity[1], velocity[2]];
   if (resolved.grounded) {
     nextVelocity[2] = 0;
   } else if (velocity[2] > 0 && actualDeltaZ < intendedDeltaZ * 0.25) {

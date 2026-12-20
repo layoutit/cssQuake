@@ -66,8 +66,16 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Typecheck runtime entrypoints
+        run: pnpm typecheck
+
       - name: Generate Quake assets
         run: pnpm prepare:quake
+
+      - name: Verify contracts and prepared assets
+        run: |
+          pnpm test
+          pnpm test:assets
 
       - name: Upload Quake assets to R2
         run: pnpm deploy:upload-r2-assets

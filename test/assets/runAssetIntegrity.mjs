@@ -70,6 +70,12 @@ function validateMapEntry(mapEntry, mapNames) {
   } else {
     validateSceneUrl(mapEntry.sceneUrl, mapName);
   }
+  const deathmatchSceneUrl = mapEntry.sceneUrls?.deathmatch;
+  if (typeof deathmatchSceneUrl !== "string" || !deathmatchSceneUrl.startsWith("/q/")) {
+    errors.push(`${mapName} sceneUrls.deathmatch should start with /q/, got ${JSON.stringify(deathmatchSceneUrl)}`);
+  } else {
+    validateSceneUrl(deathmatchSceneUrl, `${mapName} (deathmatch)`);
+  }
   if (!Array.isArray(mapEntry.modelPaths)) errors.push(`${mapName} modelPaths must be an array`);
   if (mapEntry.soundPaths !== undefined && !Array.isArray(mapEntry.soundPaths)) {
     errors.push(`${mapName} soundPaths must be an array when present`);

@@ -23,16 +23,34 @@ const PREPARED_SHAREWARE_MAPS = [
 ];
 
 const MIN_WORLD_DEFINITION_COUNTS = {
-  start: 31,
-  e1m1: 55,
-  e1m2: 57,
-  e1m3: 93,
-  e1m4: 90,
-  e1m5: 70,
-  e1m6: 99,
-  e1m7: 31,
-  e1m8: 24,
+  singleplayer: {
+    start: 29,
+    e1m1: 55,
+    e1m2: 54,
+    e1m3: 77,
+    e1m4: 76,
+    e1m5: 55,
+    e1m6: 97,
+    e1m7: 28,
+    e1m8: 23,
+  },
+  deathmatch: {
+    start: 20,
+    e1m1: 43,
+    e1m2: 53,
+    e1m3: 90,
+    e1m4: 86,
+    e1m5: 66,
+    e1m6: 92,
+    e1m7: 28,
+    e1m8: 13,
+  },
 };
+
+const PREPARED_SCENE_VARIANTS = [
+  { mode: "singleplayer", suffix: ".json" },
+  { mode: "deathmatch", suffix: ".deathmatch.json" },
+];
 
 const SUPPORTED_SHARED_WORLD_TARGET_CLASSNAMES = new Set([
   "trigger_teleport",
@@ -94,16 +112,29 @@ function touchIntent(overrides = {}) {
   };
 }
 
-function preparedScenePath(mapName) {
-  return path.join(projectRoot, "build/generated/public/q", `${mapName}.json`);
+function preparedScenePath(mapName, suffix = ".json") {
+  return path.join(projectRoot, "build/generated/public/q", `${mapName}${suffix}`);
 }
 
-function hasPreparedSharewareScenes() {
-  return PREPARED_SHAREWARE_MAPS.every((mapName) => existsSync(preparedScenePath(mapName)));
+function hasAnyPreparedSharewareScenes() {
+  return PREPARED_SHAREWARE_MAPS.some((mapName) =>
+    PREPARED_SCENE_VARIANTS.some(({ suffix }) => existsSync(preparedScenePath(mapName, suffix)))
+  );
 }
 
-function readPreparedScene(mapName) {
-  return JSON.parse(readFileSync(preparedScenePath(mapName), "utf8"));
+function missingPreparedSharewareScenePaths() {
+  const missing = [];
+  for (const mapName of PREPARED_SHAREWARE_MAPS) {
+    for (const { suffix } of PREPARED_SCENE_VARIANTS) {
+      const filePath = preparedScenePath(mapName, suffix);
+      if (!existsSync(filePath)) missing.push(`${mapName}${suffix}`);
+    }
+  }
+  return missing;
+}
+
+function readPreparedScene(mapName, suffix = ".json") {
+  return JSON.parse(readFileSync(preparedScenePath(mapName, suffix), "utf8"));
 }
 
 function assertFiniteVec3(value, label) {
@@ -115,59 +146,65 @@ function assertFiniteVec3(value, label) {
 }
 
 test("prepared shareware maps derive trusted multiplayer world definitions without shared-target holes", (t) => {
-  if (!hasPreparedSharewareScenes()) {
+  if (!hasAnyPreparedSharewareScenes()) {
     t.skip("requires generated shareware scene JSON; run pnpm prepare:quake first");
     return;
   }
+  const missingScenes = missingPreparedSharewareScenePaths();
+  assert.deepEqual(missingScenes, [], `missing prepared shareware scene variants: ${missingScenes.join(", ")}`);
   const failures = [];
-  for (const mapName of PREPARED_SHAREWARE_MAPS) {
-    const scene = readPreparedScene(mapName);
-    const entityByIndex = new Map(scene.entities.map((entity) => [entity.index, entity]));
-    const definitions = world.quakeMultiplayerWorldDefinitionsFromScene(scene, {});
-    const definitionsByIndex = new Map(definitions.map((definition) => [definition.entityIndex, definition]));
+  for (const { mode, suffix } of PREPARED_SCENE_VARIANTS) {
+    const minCounts = MIN_WORLD_DEFINITION_COUNTS[mode];
+    for (const mapName of PREPARED_SHAREWARE_MAPS) {
+      const label = `${mapName} (${mode})`;
+      const scene = readPreparedScene(mapName, suffix);
+      const entityByIndex = new Map(scene.entities.map((entity) => [entity.index, entity]));
+      const definitions = world.quakeMultiplayerWorldDefinitionsFromScene(scene, {});
+      const definitionsByIndex = new Map(definitions.map((definition) => [definition.entityIndex, definition]));
 
-    if (definitions.length < MIN_WORLD_DEFINITION_COUNTS[mapName]) {
-      failures.push(`${mapName}: expected at least ${MIN_WORLD_DEFINITION_COUNTS[mapName]} world definitions, got ${definitions.length}`);
-    }
-    if (definitionsByIndex.size !== definitions.length) {
-      failures.push(`${mapName}: duplicate world definition entity indexes`);
-    }
-
-    for (const definition of definitions) {
-      if (definition.bounds) {
-        assertFiniteVec3(definition.bounds.mins, `${mapName}:${definition.entityIndex} bounds.mins`);
-        assertFiniteVec3(definition.bounds.maxs, `${mapName}:${definition.entityIndex} bounds.maxs`);
+      if (definitions.length < minCounts[mapName]) {
+        failures.push(`${label}: expected at least ${minCounts[mapName]} world definitions, got ${definitions.length}`);
       }
-      if (definition.kind === "mover") {
-        assertFiniteVec3(definition.fromOrigin, `${mapName}:${definition.entityIndex} fromOrigin`);
-        assertFiniteVec3(definition.toOrigin, `${mapName}:${definition.entityIndex} toOrigin`);
-        if (!Number.isFinite(definition.speed) || definition.speed <= 0) {
-          failures.push(`${mapName}:${definition.entityIndex}: invalid mover speed ${String(definition.speed)}`);
-        }
-        if (!Number.isFinite(definition.moveMs) || definition.moveMs < 0) {
-          failures.push(`${mapName}:${definition.entityIndex}: invalid mover duration ${String(definition.moveMs)}`);
-        }
-      } else if (definition.kind === "teleport") {
-        assertFiniteVec3(definition.destinationOrigin, `${mapName}:${definition.entityIndex} destinationOrigin`);
-      } else if (definition.kind === "hurt" && (!Number.isFinite(definition.damage) || definition.damage <= 0)) {
-        failures.push(`${mapName}:${definition.entityIndex}: invalid trigger_hurt damage ${String(definition.damage)}`);
-      } else if (definition.kind === "push") {
-        assertFiniteVec3(definition.velocity, `${mapName}:${definition.entityIndex} push velocity`);
-      } else if (definition.kind === "changelevel" && !definition.targetMap) {
-        failures.push(`${mapName}:${definition.entityIndex}: missing changelevel target map`);
+      if (definitionsByIndex.size !== definitions.length) {
+        failures.push(`${label}: duplicate world definition entity indexes`);
       }
 
-      const targetIndexes = [
-        ...(definition.targetEntityIndexes ?? []),
-        ...(definition.killtargetEntityIndexes ?? []),
-      ];
-      for (const targetIndex of targetIndexes) {
-        if (definitionsByIndex.has(targetIndex)) continue;
-        const targetClassname = entityByIndex.get(targetIndex)?.classname ?? "<missing>";
-        if (SUPPORTED_SHARED_WORLD_TARGET_CLASSNAMES.has(targetClassname)) {
-          failures.push(`${mapName}:${definition.entityIndex} targets unsupported missing shared entity ${targetIndex} ${targetClassname}`);
-        } else if (!CLASSIFIED_UNSHARED_TARGET_CLASSNAMES.has(targetClassname)) {
-          failures.push(`${mapName}:${definition.entityIndex} targets unclassified non-shared entity ${targetIndex} ${targetClassname}`);
+      for (const definition of definitions) {
+        if (definition.bounds) {
+          assertFiniteVec3(definition.bounds.mins, `${label}:${definition.entityIndex} bounds.mins`);
+          assertFiniteVec3(definition.bounds.maxs, `${label}:${definition.entityIndex} bounds.maxs`);
+        }
+        if (definition.kind === "mover") {
+          assertFiniteVec3(definition.fromOrigin, `${label}:${definition.entityIndex} fromOrigin`);
+          assertFiniteVec3(definition.toOrigin, `${label}:${definition.entityIndex} toOrigin`);
+          if (!Number.isFinite(definition.speed) || definition.speed <= 0) {
+            failures.push(`${label}:${definition.entityIndex}: invalid mover speed ${String(definition.speed)}`);
+          }
+          if (!Number.isFinite(definition.moveMs) || definition.moveMs < 0) {
+            failures.push(`${label}:${definition.entityIndex}: invalid mover duration ${String(definition.moveMs)}`);
+          }
+        } else if (definition.kind === "teleport") {
+          assertFiniteVec3(definition.destinationOrigin, `${label}:${definition.entityIndex} destinationOrigin`);
+        } else if (definition.kind === "hurt" && (!Number.isFinite(definition.damage) || definition.damage <= 0)) {
+          failures.push(`${label}:${definition.entityIndex}: invalid trigger_hurt damage ${String(definition.damage)}`);
+        } else if (definition.kind === "push") {
+          assertFiniteVec3(definition.velocity, `${label}:${definition.entityIndex} push velocity`);
+        } else if (definition.kind === "changelevel" && !definition.targetMap) {
+          failures.push(`${label}:${definition.entityIndex}: missing changelevel target map`);
+        }
+
+        const targetIndexes = [
+          ...(definition.targetEntityIndexes ?? []),
+          ...(definition.killtargetEntityIndexes ?? []),
+        ];
+        for (const targetIndex of targetIndexes) {
+          if (definitionsByIndex.has(targetIndex)) continue;
+          const targetClassname = entityByIndex.get(targetIndex)?.classname ?? "<missing>";
+          if (SUPPORTED_SHARED_WORLD_TARGET_CLASSNAMES.has(targetClassname)) {
+            failures.push(`${label}:${definition.entityIndex} targets unsupported missing shared entity ${targetIndex} ${targetClassname}`);
+          } else if (!CLASSIFIED_UNSHARED_TARGET_CLASSNAMES.has(targetClassname)) {
+            failures.push(`${label}:${definition.entityIndex} targets unclassified non-shared entity ${targetIndex} ${targetClassname}`);
+          }
         }
       }
     }

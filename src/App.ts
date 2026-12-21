@@ -1848,6 +1848,7 @@ let quakeDrownPainSoundIndex = 0;
 const quakeHudFlow = createQuakeHudFlow({
   bonusOverlay,
   classicHud,
+  currentServerFlags: QUAKE_MULTIPLAYER_ENABLED ? undefined : () => quakeServerFlags,
   damageOverlay,
   hudElements,
   inventory: () => getPlayer().inventory(),
@@ -2014,7 +2015,8 @@ pickups = createQuakePickupController({
     if (!QUAKE_MULTIPLAYER_ENABLED) {
       const sigilFlag = quakePickupSigilFlagForEntity(entity);
       if (sigilFlag) {
-        quakeServerFlags = (quakeServerFlags | sigilFlag) & 15;
+        setQuakeServerFlags(quakeServerFlags | sigilFlag);
+        quakeSceneMount.syncSolidGates();
         markQuakeTrace("pickup-sigil", {
           entityIndex: entity.index,
           sigilFlag,
@@ -2458,6 +2460,7 @@ const quakeSceneMount = createQuakeSceneMountFlow({
   },
   currentModelLibrary: () => currentPickupModelLibrary,
   currentProgramMetadata: () => currentProgramMetadata,
+  currentServerFlags: () => quakeServerFlags,
   damageableBrushes: quakeDamageableBrushes,
   focusCurrentMenu: () => menu.focusCurrent(),
   host,
@@ -2501,6 +2504,8 @@ quakeEntityActivation = createQuakeEntityActivationFlow({
   clearWaterTint: () => quakeHudFlow.setWaterTint(null),
   currentCollisionWorld: () => currentCollisionWorld,
   currentGameLogic: () => currentResult?.gameLogic,
+  currentMapName: () => currentMapName,
+  currentServerFlags: () => quakeServerFlags,
   entities: () => entityByIndex,
   getOrigin: () => controls.getOrigin(),
   getSkill: () => quakeSinglePlayerSkill,
@@ -2510,6 +2515,7 @@ quakeEntityActivation = createQuakeEntityActivationFlow({
       quakeIntermission.show(quakeLevelStats.freeze());
       syncQuakeInteractionPresentation();
     },
+    showFinale: quakeIntermission.showFinale,
     syncCamera: syncQuakeIntermissionCamera,
   },
   loadMap: loadQuakeMap,
@@ -2587,7 +2593,7 @@ quakePlayerLifecycle = createQuakePlayerLifecycleFlow({
   loadMap: loadQuakeMap,
   onResetCampaign: () => {
     quakeSinglePlayerSkill = QUAKE_SINGLE_PLAYER_SKILL;
-    quakeServerFlags = 0;
+    setQuakeServerFlags(0);
   },
   player: getPlayer,
   playDeathSound: (soundPath) => audio.playSound(soundPath, { volume: 0.78 }),
@@ -2599,7 +2605,9 @@ quakePlayerLifecycle = createQuakePlayerLifecycleFlow({
   showDeathDamageFeedback: () => quakeHudFlow.showDeathDamageFeedback(),
   showDeathOverlay: () => quakeLoading.showDeathOverlay(),
   showMainMenu: () => menu.showMainMenu(),
-  startMap: quakeAssetCatalog.startMap,
+  startMap: () => !QUAKE_MULTIPLAYER_ENABLED && quakeAssetCatalog.mapExists("start")
+    ? "start"
+    : quakeAssetCatalog.startMap(),
   syncPlayerCollision,
   trace: markQuakeTrace,
   viewmodel,
@@ -3027,7 +3035,9 @@ function requestQuakeIntermissionAdvance(): boolean {
 }
 
 function requestQuakeIntermissionAdvanceFromKey(event: KeyboardEvent): boolean {
-  if (event.code !== "Space" || quakeGameplayInput.isEditableTarget(event.target)) return false;
+  const enter = !QUAKE_MULTIPLAYER_ENABLED && (event.code === "Enter" || event.code === "NumpadEnter");
+  if (event.code !== "Space" && !enter) return false;
+  if (quakeGameplayInput.isEditableTarget(event.target)) return false;
   return requestQuakeIntermissionAdvance();
 }
 
@@ -5672,6 +5682,7 @@ const quakeSaveSession = createCssQuakeSaveSession({
   syncHud: syncQuakeHud,
   syncSceneCameraAt: quakeCameraView.syncSceneCameraAt,
   syncShootablesVisibility: (origin, force) => shootables.syncVisibility(origin, force),
+  syncSolidGates: quakeSceneMount.syncSolidGates,
   syncViewmodel: () => viewmodel.syncTransform(),
   syncWaterTintAt: (origin) => quakeSceneMount.syncWaterTintAt(origin),
   syncWorldVisibility: (force) => world.syncVisibility(force),

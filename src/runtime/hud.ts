@@ -431,7 +431,7 @@ export function createQuakeHudElements(sources: QuakeHudElementSources): QuakeHu
   return elements;
 }
 
-export function syncQuakeHud(elements: QuakeHudElements, inventory: QuakePlayerInventory): void {
+export function syncQuakeHud(elements: QuakeHudElements, inventory: QuakePlayerInventory, serverflags?: number): void {
   const armor = formatHudNumber(inventory.armor);
   const health = formatHudNumber(inventory.health);
   const ammo = formatHudNumber(quakeInventoryAmmoForWeapon(inventory, inventory.activeWeapon));
@@ -449,6 +449,9 @@ export function syncQuakeHud(elements: QuakeHudElements, inventory: QuakePlayerI
   setHudSlotActive(elements.slots["powerup-biosuit"], quakeHudPowerupActive(inventory, QUAKE_HUD_POWERUP_FIELDS.biosuit));
   setHudSlotActive(elements.slots["powerup-quad"], quakeHudPowerupActive(inventory, QUAKE_HUD_POWERUP_FIELDS.quad));
   if (elements.root) {
+    if (serverflags !== undefined && elements.root.getAttribute("data-serverflags") !== String(serverflags)) {
+      elements.root.setAttribute("data-serverflags", String(serverflags));
+    }
     const label = `Quake status: armor ${Math.max(0, Math.round(inventory.armor))}, health ${Math.max(0, Math.round(inventory.health))}, ${inventory.activeWeapon} ammo ${Math.max(0, Math.round(quakeInventoryAmmoForWeapon(inventory, inventory.activeWeapon)))}`;
     if (elements.root.getAttribute("aria-label") !== label) elements.root.setAttribute("aria-label", label);
   }

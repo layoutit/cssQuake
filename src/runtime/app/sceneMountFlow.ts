@@ -22,6 +22,7 @@ import {
   type QuakeWaterTintKind,
 } from "../hazards";
 import { dotVec3 } from "../math";
+import { isQuakeSolidGate, quakeSolidGateIsSolid } from "../solidGates";
 import type { QuakeSoundController } from "../audio";
 import type { QuakePickupModelLibrary, QuakeProgramMetadata, QuakePickupController } from "../pickups";
 import type { QuakePlayerController } from "../player";
@@ -67,6 +68,7 @@ export interface QuakeSceneMountFlowOptions {
   clearPreControllerState(): void;
   currentModelLibrary(): QuakePickupModelLibrary | null;
   currentProgramMetadata(): QuakeProgramMetadata | null;
+  currentServerFlags(): number;
   isMultiplayerActive?(): boolean;
   onRespawnScene?(): void;
   onWaterTintChange?(kind: QuakeWaterTintKind | null): void;
@@ -100,6 +102,7 @@ export interface QuakeSceneMountFlow {
   shootableRuntimeEntities(runtime: QuakeScene["entityManifest"]["runtime"]): QuakeEntity[];
   syncDebugGameplay(origin: [number, number, number]): void;
   syncHazards(origin: [number, number, number], triggers?: QuakeTouchedTrigger[]): boolean;
+  syncSolidGates(): void;
   syncTouchedTriggers(origin: [number, number, number]): QuakeTouchedTrigger[];
   syncWaterTintAt(origin: [number, number, number]): void;
 }
@@ -175,6 +178,7 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
       setCollisionWorld(collisionWorld);
       options.world.mount(scene);
       setupEntityActions(scene);
+      syncSolidGates();
       const runtime = scene.entityManifest.runtime;
       options.audio.syncAmbientEntities(entitiesForIndexes(runtime.ambientEntityIndexes));
       options.setCamera(scene.spawn);
@@ -218,6 +222,7 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
     options.beforeRespawnSetup?.();
     options.weapons.reset();
     setupEntityActions(scene);
+    syncSolidGates();
     options.setCamera(scene.spawn);
     const spawnOrigin = options.player.currentOrigin();
     options.shootables.spawn(shootableRuntimeEntities(runtime), options.currentModelLibrary(), options.currentProgramMetadata());
@@ -250,6 +255,16 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
       modelPivot,
       scene.gameLogic,
     );
+  }
+
+  function syncSolidGates(): void {
+    if (options.isMultiplayerActive?.() || !currentCollisionWorld) return;
+    for (const entity of entityByIndex.values()) {
+      if (!isQuakeSolidGate(entity)) continue;
+      const open = !quakeSolidGateIsSolid(entity, options.currentServerFlags());
+      currentCollisionWorld.setBrushDisabled(entity.index, open);
+      if (entity.modelIndex !== undefined) options.world.setModelHidden(entity.modelIndex, open);
+    }
   }
 
   function entitiesForIndexes(indexes: readonly number[]): QuakeEntity[] {
@@ -467,6 +482,7 @@ export function createQuakeSceneMountFlow(options: QuakeSceneMountFlowOptions): 
     shootableRuntimeEntities,
     syncDebugGameplay,
     syncHazards,
+    syncSolidGates,
     syncTouchedTriggers,
     syncWaterTintAt,
   };

@@ -64,6 +64,7 @@ export interface CssQuakeSaveSessionOptions {
   syncHud(): void;
   syncSceneCameraAt(origin: [number, number, number], rotX: number, rotY: number): void;
   syncShootablesVisibility(origin: [number, number, number], force: boolean): void;
+  syncSolidGates?(): void;
   syncViewmodel(): void;
   syncWaterTintAt?(origin: [number, number, number]): void;
   syncWorldVisibility(force: boolean): void;
@@ -169,6 +170,7 @@ export function createCssQuakeSaveSession(options: CssQuakeSaveSessionOptions): 
     options.resetWeapons();
     options.restoreSkill?.(savedSkill);
     options.restoreServerFlags?.(savedServerFlags);
+    options.syncSolidGates?.();
     options.restoreTargets(slot.targets);
     options.restoreDamageableBrushes(slot.damageableBrushes);
     options.restoreMovers(slot.movers);

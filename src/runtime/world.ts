@@ -51,6 +51,7 @@ export interface QuakeFaceLeaf {
   leafIndex: number;
   faceIndex: number;
   modelIndex?: number;
+  modelHidden?: boolean;
   entityIndex?: number;
   meshKind: "world" | "lightstyle";
   tagName: string;
@@ -152,6 +153,7 @@ export interface QuakeWorldController {
   pixelate: (handle?: PolyMeshHandle | null) => void;
   schedulePresentationResync: (handle?: PolyMeshHandle | null) => Promise<void>;
   setDebugShellVisible: (visible: boolean) => void;
+  setModelHidden: (modelIndex: number, hidden: boolean) => void;
   syncVisibilityAt: (origin: [number, number, number], force?: boolean) => void;
   syncVisibility: (force?: boolean) => void;
   visibleLeavesAt: (origin: [number, number, number]) => Set<number> | null;
@@ -318,6 +320,16 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
 
   const syncVisibility = (force = false): void => {
     syncVisibilityAt(options.getOrigin(), force);
+  };
+
+  const setModelHidden = (modelIndex: number, hidden: boolean): void => {
+    for (const leaf of modelLeaves.get(modelIndex) ?? []) {
+      if (Boolean(leaf.modelHidden) === hidden) continue;
+      leaf.modelHidden = hidden;
+      // Even a forced sync reuses the last face group. Re-evaluate it after a gate changes.
+      visibleFaceKey = "";
+      if (hidden) setQuakeLeafMounted(leaf, false);
+    }
   };
 
   const syncVisibilityAt = (origin: [number, number, number], force = false): void => {
@@ -989,6 +1001,7 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
   };
 
   const setQuakeLeafMounted = (leaf: QuakeFaceLeaf, mounted: boolean, now = performance.now()): number => {
+    if (leaf.modelHidden) mounted = false;
     if (leaf.mounted === mounted) return 0;
     if (mounted) {
       applyQuakeLeafPresentation(leaf.element);
@@ -1379,6 +1392,7 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
     pixelate,
     schedulePresentationResync,
     setDebugShellVisible,
+    setModelHidden,
     syncVisibilityAt,
     syncVisibility,
     visibleLeavesAt: (origin: [number, number, number]) => currentVisibility?.visibleLeavesAt(origin) ?? null,

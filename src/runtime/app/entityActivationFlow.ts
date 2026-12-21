@@ -14,7 +14,7 @@ import {
 import { distanceSq3, dotVec3, normalizeVec3, subtractVec3 } from "../math";
 import { quakeDoorTerminalState, type QuakeMoversController } from "../movers";
 import type { QuakePlayerController } from "../player";
-import { quakeSolidGateActivation } from "../solidGates";
+import { isQuakeSolidGate, quakeSolidGateActivation, quakeSolidGateIsSolid } from "../solidGates";
 import type { QuakeShootablesController, QuakeShootablesControllerOptions } from "../shootables";
 import type { QuakeTargetsController } from "../targets";
 import {
@@ -32,6 +32,7 @@ import type { QuakeViewmodelController } from "../viewmodel";
 import type { QuakeWorldController } from "../world";
 
 const QUAKE_INTERMISSION_AUTO_ADVANCE_MS = 5000;
+const QUAKE_FINALE_AUTO_ADVANCE_MS = 20000;
 const QUAKE_INTERMISSION_MIN_ADVANCE_MS = 1000;
 const QUAKE_SHAREWARE_REGISTERED = false;
 const QUAKE_TRAP_SPIKE_RANGE = 2048 * QUAKE_COLLISION_UNIT_SCALE;
@@ -50,10 +51,12 @@ export interface QuakeEntityActivationFlowOptions {
   addBodyClasses(...classNames: string[]): void;
   audio: Pick<QuakeSoundController, "playEvent" | "playSound">;
   clearAttackInput(): void;
-  clearLevelComplete?(): void;
+  clearLevelComplete(): void;
   clearWaterTint?(): void;
   currentCollisionWorld(): Pick<QuakeCollisionWorld, "traceUse"> | null;
   currentGameLogic(): QuakeGameLogicFacts | null | undefined;
+  currentMapName?(): string;
+  currentServerFlags(): number;
   entities(): ReadonlyMap<number, QuakeEntity>;
   getOrigin(): [number, number, number];
   getSkill?(): number;
@@ -99,6 +102,7 @@ interface QuakeEntityActivationPickups {
 
 interface QuakeEntityActivationIntermission {
   show(): void;
+  showFinale(): void;
   syncCamera(): void;
 }
 
@@ -133,7 +137,7 @@ export function createQuakeEntityActivationFlow(
 ): QuakeEntityActivationFlow {
   let skill = 1;
   let levelLoadTimer: number | null = null;
-  let intermissionActive = false;
+  let intermissionPage: "stats" | "finale" | null = null;
   let intermissionAdvanceAt = Infinity;
   let intermissionNextMap: string | null = null;
   let intermissionCarryover: QuakeLevelCarryoverParms | null = null;
@@ -180,7 +184,7 @@ export function createQuakeEntityActivationFlow(
   }
 
   function completeLevel(entity: QuakeEntity): void {
-    if (intermissionActive) return;
+    if (intermissionPage) return;
     const nextMap = quakeTriggerChangelevelMap(entity, options.currentGameLogic());
     const noIntermission = (quakeEntitySpawnflags(entity) & 1) !== 0;
     if (noIntermission && nextMap && !options.mapExists(nextMap)) {
@@ -216,26 +220,36 @@ export function createQuakeEntityActivationFlow(
     if (noIntermission) {
       intermissionNextMap = nextMap;
       intermissionCarryover = carryoverInventory;
-      intermissionAdvanceAt = 0;
-      void advanceIntermission("auto");
+      void advanceIntermission();
       return;
     }
-    intermissionActive = true;
-    intermissionAdvanceAt = performance.now() + QUAKE_INTERMISSION_MIN_ADVANCE_MS;
+    intermissionPage = "stats";
     syncIntermissionCamera();
     options.intermission.show();
     if (!options.mapExists(nextMap)) return;
     intermissionNextMap = nextMap;
     intermissionCarryover = carryoverInventory;
-    levelLoadTimer = window.setTimeout(() => {
-      void advanceIntermission("auto");
-    }, QUAKE_INTERMISSION_AUTO_ADVANCE_MS);
+    scheduleAdvance(QUAKE_INTERMISSION_AUTO_ADVANCE_MS);
+  }
+
+  function scheduleAdvance(delay: number): void {
+    intermissionAdvanceAt = performance.now() + QUAKE_INTERMISSION_MIN_ADVANCE_MS;
+    const timer = window.setTimeout(() => {
+      if (levelLoadTimer === timer) void advanceIntermission();
+    }, delay);
+    levelLoadTimer = timer;
+  }
+
+  function cancelAdvance(): void {
+    if (levelLoadTimer !== null) window.clearTimeout(levelLoadTimer);
+    levelLoadTimer = null;
+    intermissionAdvanceAt = Infinity;
   }
 
   function syncIntermissionCamera(): void {
     options.intermission.syncCamera();
     queueMicrotask(() => {
-      if (intermissionActive) options.intermission.syncCamera();
+      if (intermissionPage) options.intermission.syncCamera();
     });
   }
 
@@ -243,7 +257,12 @@ export function createQuakeEntityActivationFlow(
     const entity = getEntity(touch.entityIndex);
     if (!entity) return;
     if (options.targets.isDisabled(entity.index)) return;
-    if (activateSolidGate(entity)) return;
+    if (isQuakeSolidGate(entity)) {
+      if (options.isMultiplayerActive?.() || quakeSolidGateIsSolid(entity, options.currentServerFlags())) {
+        activateSolidGate(entity);
+      }
+      return;
+    }
     if (solidTouchActivatesMover(entity, touch)) {
       activateEntity(entity.index);
     }
@@ -448,11 +467,9 @@ export function createQuakeEntityActivationFlow(
     return quakeTriggerWait(entity, options.currentGameLogic(), fallback);
   }
 
-  function activateSolidGate(entity: QuakeEntity): boolean {
+  function activateSolidGate(entity: QuakeEntity): void {
     const activation = quakeSolidGateActivation(entity);
-    if (!activation) return false;
-    options.text.centerPrint(activation.message);
-    return true;
+    if (activation) options.text.centerPrint(activation.message);
   }
 
   function entityMessage(entity: QuakeEntity, fallback: string): string {
@@ -481,68 +498,60 @@ export function createQuakeEntityActivationFlow(
   }
 
   function clearLevelLoadTimer(): void {
-    if (levelLoadTimer !== null) {
-      window.clearTimeout(levelLoadTimer);
-      levelLoadTimer = null;
-    }
+    cancelAdvance();
     if (intermissionTriggerEntityIndex !== null) {
       options.triggers.clearUsedTrigger?.(intermissionTriggerEntityIndex);
       intermissionTriggerEntityIndex = null;
     }
-    intermissionActive = false;
+    intermissionPage = null;
     intermissionNextMap = null;
     intermissionCarryover = null;
-    intermissionAdvanceAt = Infinity;
   }
 
   function isLevelLoadPending(): boolean {
-    return levelLoadTimer !== null || intermissionActive || intermissionNextMap !== null;
+    return levelLoadTimer !== null || intermissionPage !== null || intermissionNextMap !== null;
   }
 
   function requestIntermissionAdvance(): boolean {
-    if (!intermissionActive) return false;
+    if (!intermissionPage) return false;
     if (!intermissionNextMap) return true;
     if (performance.now() < intermissionAdvanceAt) return true;
-    void advanceIntermission("input");
+    void advanceIntermission();
     return true;
   }
 
-  async function advanceIntermission(reason: "auto" | "input"): Promise<boolean> {
+  async function advanceIntermission(): Promise<void> {
     const nextMap = intermissionNextMap;
-    if (!nextMap) return false;
-    if (reason === "input" && performance.now() < intermissionAdvanceAt) return true;
+    if (!nextMap) return;
+    cancelAdvance();
+    const page = intermissionPage;
+    if (
+      page === "stats" && nextMap === "start" &&
+      options.currentMapName?.() === "e1m7" && !options.isMultiplayerActive?.()
+    ) {
+      intermissionPage = "finale";
+      options.intermission.showFinale();
+      scheduleAdvance(QUAKE_FINALE_AUTO_ADVANCE_MS);
+      return;
+    }
     const carryoverInventory = intermissionCarryover;
     const triggerEntityIndex = intermissionTriggerEntityIndex;
-    if (levelLoadTimer !== null) {
-      window.clearTimeout(levelLoadTimer);
-      levelLoadTimer = null;
-    }
     intermissionNextMap = null;
     intermissionCarryover = null;
     intermissionTriggerEntityIndex = null;
-    intermissionAdvanceAt = Infinity;
-    intermissionActive = false;
+    intermissionPage = null;
     try {
       await options.loadMap(nextMap, {
-        ...(carryoverInventory ? { carryoverInventory } : {}),
+        ...(carryoverInventory || page === "finale" ? { carryoverInventory } : {}),
         loadingStatus: "Loading",
         resumeGameplay: true,
       });
     } catch (error) {
       console.error(error);
-      if (options.clearLevelComplete) {
-        if (triggerEntityIndex !== null) options.triggers.clearUsedTrigger?.(triggerEntityIndex);
-        options.clearLevelComplete();
-      } else {
-        intermissionActive = true;
-        intermissionNextMap = nextMap;
-        intermissionCarryover = carryoverInventory;
-        intermissionTriggerEntityIndex = triggerEntityIndex;
-        intermissionAdvanceAt = 0;
-      }
+      if (triggerEntityIndex !== null) options.triggers.clearUsedTrigger?.(triggerEntityIndex);
+      options.clearLevelComplete();
       options.text.setCenterPrint(`COULD NOT LOAD ${nextMap.toUpperCase()}`);
     }
-    return true;
   }
 
   function getEntity(entityIndex: number): QuakeEntity | undefined {

@@ -16,6 +16,7 @@ export interface QuakeHudFlowOptions {
   bonusFlashHoldMs?: number;
   bonusOverlay: HTMLElement | null;
   classicHud: HTMLElement | null;
+  currentServerFlags?: () => number;
   damageCueMs?: number;
   damageFlashMs?: number;
   damageOverlay: HTMLElement | null;
@@ -203,7 +204,7 @@ export function createQuakeHudFlow(options: QuakeHudFlowOptions): QuakeHudFlow {
       weapons: [...inventory.weapons],
       shells: inventory.shells,
     });
-    syncQuakeHudElements(options.hudElements, inventory);
+    syncQuakeHudElements(options.hudElements, inventory, options.currentServerFlags?.());
     options.syncActiveWeaponViewModel();
   }
 

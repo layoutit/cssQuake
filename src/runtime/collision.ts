@@ -43,6 +43,7 @@ export interface QuakeCollisionWorld {
   traceUse?(start: Vec3, end: Vec3): QuakeUseTrace | null;
   playerIntersectsBrush?(entityIndex: number, offset: Vec3, origin: [number, number, number], eyeHeight: number): boolean;
   touchingTriggers?(origin: [number, number, number], eyeHeight: number): QuakeTouchedTrigger[];
+  setBrushDisabled(entityIndex: number, disabled: boolean): void;
   setBrushOffset?(entityIndex: number, offset: Vec3): void;
   resolve(
     origin: [number, number, number],
@@ -106,6 +107,7 @@ interface QuakeClipBrush {
   classname?: string;
   target?: string;
   targetname?: string;
+  disabled?: boolean;
 }
 
 interface QuakeStaticGroundGrid {
@@ -280,6 +282,7 @@ export function buildQuakeClipCollisionWorld(collision: QuakePreparedCollision):
       planeNormal: null,
     };
     for (const brush of solidBrushes) {
+      if (brush.disabled) continue;
       const trace = traceBrush(brush, start, end);
       if (trace.startSolid) return trace;
       if (trace.fraction < best.fraction) best = trace;
@@ -296,6 +299,7 @@ export function buildQuakeClipCollisionWorld(collision: QuakePreparedCollision):
       planeNormal: null,
     };
     for (const brush of solidBrushes) {
+      if (brush.disabled) continue;
       const trace = tracePointBrush(brush, start, end);
       if (trace.startSolid) return trace;
       if (trace.fraction < best.fraction) best = trace;
@@ -409,6 +413,7 @@ export function buildQuakeClipCollisionWorld(collision: QuakePreparedCollision):
     const start: Vec3 = [x, y, footZToHullOriginZ(upper)];
     const end: Vec3 = [x, y, footZToHullOriginZ(lower)];
     for (const brush of solidBrushes) {
+      if (brush.disabled) continue;
       const trace = traceBrush(brush, start, end);
       if (trace.startSolid || trace.fraction >= 1 || !trace.planeNormal || trace.planeNormal[2] < WALKABLE_NORMAL_Z) {
         continue;
@@ -478,6 +483,7 @@ export function buildQuakeClipCollisionWorld(collision: QuakePreparedCollision):
   ): boolean {
     const hullOrigin = eyeToHullOrigin(origin, eyeHeight);
     for (const brush of solidBrushes) {
+      if (brush.disabled) continue;
       if (brush.entityIndex !== entityIndex) continue;
       const brushOffset = addVec3(brush.baseOffset, offset);
       if (pointContents(brush.headNode, subtractVec3(hullOrigin, brushOffset)) === QUAKE_CONTENTS_SOLID) return true;
@@ -490,6 +496,7 @@ export function buildQuakeClipCollisionWorld(collision: QuakePreparedCollision):
     const hullOrigin = eyeToHullOrigin(origin, eyeHeight);
     const out: QuakeTouchedTrigger[] = [];
     for (const brush of triggerBrushes) {
+      if (brush.disabled) continue;
       if (pointContents(brush.headNode, subtractVec3(hullOrigin, brush.offset)) !== QUAKE_CONTENTS_SOLID) continue;
       if (brush.entityIndex === undefined || brush.modelIndex === undefined || !brush.classname) continue;
       out.push({
@@ -508,6 +515,13 @@ export function buildQuakeClipCollisionWorld(collision: QuakePreparedCollision):
     for (const brush of brushes) {
       if (brush.entityIndex !== entityIndex) continue;
       brush.offset = addVec3(brush.baseOffset, offset);
+    }
+  }
+
+  function setBrushDisabled(entityIndex: number, disabled: boolean): void {
+    for (const brush of brushes) {
+      if (brush.entityIndex !== entityIndex) continue;
+      brush.disabled = disabled;
     }
   }
 
@@ -773,6 +787,7 @@ export function buildQuakeClipCollisionWorld(collision: QuakePreparedCollision):
     playerIntersectsBrush,
     resolve,
     touchingTriggers,
+    setBrushDisabled,
     setBrushOffset,
   };
 }
@@ -972,7 +987,7 @@ export function buildQuakeCollisionWorld(polygons: Polygon[]): QuakeCollisionWor
     return false;
   }
 
-  return { floorAt, staticFloorAt: floorAt, resolve };
+  return { floorAt, staticFloorAt: floorAt, resolve, setBrushDisabled: () => undefined };
 }
 
 function decodeQuakeStaticGroundGrid(

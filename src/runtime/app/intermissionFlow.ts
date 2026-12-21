@@ -16,7 +16,24 @@ export interface QuakeIntermissionFlow {
   active(): boolean;
   clear(): void;
   show(stats: QuakeIntermissionStats): void;
+  showFinale(): void;
 }
+
+// Shareware progs.dat, client.qc NextLevel. Preserve the original line breaks.
+const QUAKE_EPISODE_ONE_FINALE = [
+  "As the corpse of the monstrous entity",
+  "Chthon sinks back into the lava whence",
+  "it rose, you grip the Rune of Earth",
+  "Magic tightly. Now that you have",
+  "conquered the Dimension of the Doomed,",
+  "realm of Earth Magic, you are ready to",
+  "complete your task in the other three",
+  "haunted lands of Quake. Or are you? If",
+  "you don't register Quake, you'll never",
+  "know what awaits you in the Realm of",
+  "Black Magic, the Netherworld, and the",
+  "Elder World!",
+];
 
 const QUAKE_INTERMISSION_COMPLETE_ART = {
   className: "quake-intermission-complete-art",
@@ -51,13 +68,10 @@ export function createQuakeIntermissionFlow(
     options.root.hidden = true;
   }
 
-  function show(stats: QuakeIntermissionStats): void {
+  function showPage(createCanvas: () => HTMLElement): void {
     visible = true;
     if (!options.root) return;
-    options.root.replaceChildren(
-      intermissionScrim(),
-      intermissionCanvas(stats),
-    );
+    options.root.replaceChildren(intermissionScrim(), createCanvas());
     options.root.hidden = false;
     options.renderBitmapText(options.root);
   }
@@ -65,7 +79,8 @@ export function createQuakeIntermissionFlow(
   return {
     active: () => visible,
     clear,
-    show,
+    show: (stats) => showPage(() => intermissionCanvas(stats)),
+    showFinale: () => showPage(finaleCanvas),
   };
 }
 
@@ -82,6 +97,18 @@ function intermissionCanvas(stats: QuakeIntermissionStats): HTMLElement {
     intermissionCompleteTitle(),
     intermissionStatsRows(stats),
   );
+  return canvas;
+}
+
+function finaleCanvas(): HTMLElement {
+  const canvas = document.createElement("div");
+  canvas.className = "quake-intermission-canvas quake-intermission-finale";
+  for (const line of QUAKE_EPISODE_ONE_FINALE) {
+    const row = document.createElement("div");
+    row.className = "quake-bm";
+    row.textContent = line;
+    canvas.append(row);
+  }
   return canvas;
 }
 

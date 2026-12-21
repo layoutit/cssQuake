@@ -77,6 +77,10 @@ export function isQuakeTraceSampling(): boolean {
   return typeof window !== "undefined" && Boolean(window.__chromeCaptureTraceSampling);
 }
 
+export function isQuakeTraceEnabled(): boolean {
+  return isQuakeTraceSampling() || quakeTraceMarkSinks.size > 0;
+}
+
 export function isQuakeDebugDomMetadataEnabled(): boolean {
   return typeof window !== "undefined" && Boolean(window.__cssQuakeDebugDomMetadata);
 }

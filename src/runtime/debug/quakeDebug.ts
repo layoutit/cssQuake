@@ -140,8 +140,17 @@ interface QuakeDebugWindow extends Window {
 }
 
 export function isQuakeDebugHooksEnabled(): boolean {
-  return import.meta.env.DEV || new URLSearchParams(window.location.search).has("debug");
+  if (import.meta.env?.DEV) return true;
+  if (typeof window === "undefined") return false;
+  const search = window.location.search;
+  if (search === quakeDebugHooksSearch) return quakeDebugHooksEnabled;
+  quakeDebugHooksSearch = search;
+  quakeDebugHooksEnabled = new URLSearchParams(search).has("debug");
+  return quakeDebugHooksEnabled;
 }
+
+let quakeDebugHooksSearch: string | null = null;
+let quakeDebugHooksEnabled = false;
 
 export interface QuakeDebugRuntime {
   cameraRotation(): { rotX: number; rotY: number };

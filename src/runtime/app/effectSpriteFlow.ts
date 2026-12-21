@@ -142,6 +142,7 @@ export function createQuakeEffectSpriteFlow(options: QuakeEffectSpriteFlowOption
       void preload();
       return;
     }
+    const viewport = layerViewport();
     const handle = nextHandle();
     handle.active = true;
     handle.frameIndex = 0;
@@ -151,7 +152,7 @@ export function createQuakeEffectSpriteFlow(options: QuakeEffectSpriteFlowOption
     handle.element.dataset.quakeEffectSpriteActive = "true";
     handle.element.dataset.quakeEffectSpriteSource = sprite.sourcePath;
     handle.element.style.opacity = "1";
-    syncHandle(handle);
+    syncHandle(handle, viewport);
     ensureFrame();
   }
 
@@ -219,10 +220,11 @@ export function createQuakeEffectSpriteFlow(options: QuakeEffectSpriteFlowOption
     }
   }
 
-  function syncHandle(handle: EffectSpriteHandle): void {
+  function syncHandle(handle: EffectSpriteHandle, viewport: { height: number; width: number }): void {
     const sprite = handle.sprite;
     if (!sprite) return;
     const frame = sprite.frames[handle.frameIndex] ?? sprite.frames[0];
+    const projection = effectSpriteProjection(handle.origin, sprite, frame, viewport);
     handle.element.style.width = `${frame.width}px`;
     handle.element.style.height = `${frame.height}px`;
     handle.element.style.backgroundImage = cssUrl(sprite.texture.url);
@@ -231,7 +233,6 @@ export function createQuakeEffectSpriteFlow(options: QuakeEffectSpriteFlowOption
     handle.element.dataset.quakeEffectSpriteActive = handle.active ? "true" : "false";
     handle.element.dataset.quakeEffectSpriteFrame = String(frame.index);
     handle.element.dataset.quakeEffectSpriteSource = sprite.sourcePath;
-    const projection = effectSpriteProjection(handle.origin, sprite, frame);
     handle.element.style.left = `${projection.x}px`;
     handle.element.style.top = `${projection.y}px`;
     handle.element.style.opacity = handle.active && projection.visible ? "1" : "0";
@@ -242,8 +243,8 @@ export function createQuakeEffectSpriteFlow(options: QuakeEffectSpriteFlowOption
     origin: Vec3 | null,
     sprite: QuakePreparedEffectSprite,
     frame: QuakePreparedEffectSpriteFrame,
+    viewport: { height: number; width: number },
   ): EffectSpriteProjection {
-    const viewport = layerViewport();
     if (!origin) {
       return {
         scale: 1,
@@ -254,7 +255,7 @@ export function createQuakeEffectSpriteFlow(options: QuakeEffectSpriteFlowOption
     }
     const viewOrigin = options.viewOrigin?.();
     const rotation = options.viewRotation?.();
-    const perspective = effectSpritePerspectivePx();
+    const perspective = effectSpritePerspectivePx(viewport);
     if (!viewOrigin || !rotation || !Number.isFinite(perspective) || perspective <= 0) {
       return {
         scale: 1,
@@ -294,10 +295,10 @@ export function createQuakeEffectSpriteFlow(options: QuakeEffectSpriteFlowOption
     };
   }
 
-  function effectSpritePerspectivePx(): number {
+  function effectSpritePerspectivePx(viewport: { height: number; width: number }): number {
     const value = options.cameraPerspectiveStyle?.() ?? "";
     const parsed = Number.parseFloat(value);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : layerViewport().width;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : viewport.width;
   }
 
   function layerViewport(): { height: number; width: number } {
@@ -324,6 +325,8 @@ export function createQuakeEffectSpriteFlow(options: QuakeEffectSpriteFlowOption
       clear();
       return;
     }
+    // Read once before this frame updates any sprite styles.
+    const viewport = layerViewport();
     let activeCount = 0;
     for (const handle of handles) {
       const sprite = handle.sprite;
@@ -337,7 +340,7 @@ export function createQuakeEffectSpriteFlow(options: QuakeEffectSpriteFlowOption
         continue;
       }
       handle.frameIndex = clampNumber(frameIndex, 0, sprite.frameCount - 1);
-      syncHandle(handle);
+      syncHandle(handle, viewport);
       activeCount++;
     }
     if (activeCount > 0) ensureFrame();

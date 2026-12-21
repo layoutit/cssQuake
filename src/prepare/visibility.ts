@@ -77,6 +77,7 @@ export function buildVisibility(
   const brushVisibility = buildBrushVisibility(brushModels, sourceFaces, planes, nodes);
   const allFaces = new Set(candidates.map((candidate) => candidate.faceIndex));
   const allFacesGroup: QuakeVisibleFaceGroup = { key: `all:${faceSetKey(allFaces)}`, faces: allFaces };
+  const visibleLeavesByLeaf: Array<Set<number> | null | undefined> = Array.from({ length: leaves.length });
   const visibleFaceGroupsByLeaf = buildVisibleFaceGroupsByLeaf(
     leaves,
     worldFaceByLeaf,
@@ -95,12 +96,18 @@ export function buildVisibility(
     const leafIndex = leafIndexAt(point);
     const leaf = leaves[leafIndex];
     if (!leaf) return new Set([leafIndex]);
-    if (leaf.visOffset < 0 || !visData.length) return null;
+    const cached = visibleLeavesByLeaf[leafIndex];
+    if (cached !== undefined) return cached;
+    if (leaf.visOffset < 0 || !visData.length) {
+      visibleLeavesByLeaf[leafIndex] = null;
+      return null;
+    }
     const visible = decompressVisibleLeaves(visData, leaf.visOffset, leaves.length);
     const out = new Set<number>([leafIndex]);
     for (let i = 0; i < visible.length; i++) {
       if (visible[i]) out.add(i);
     }
+    visibleLeavesByLeaf[leafIndex] = out;
     return out;
   }
 

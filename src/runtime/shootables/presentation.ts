@@ -17,21 +17,23 @@ const QUAKE_SHOOTABLE_FRAME_HIDDEN_CLASS = "quake-frame-hidden";
 const QUAKE_SHOOTABLE_DYING_CLASS = "quake-shootable-dying";
 const QUAKE_SHOOTABLE_CORPSE_CLASS = "quake-shootable-corpse";
 const QUAKE_SHOOTABLE_DEAD_CLASS = "quake-shootable-dead";
-const QUAKE_SHOOTABLE_HURT_CLASS = "quake-shootable-hurt";
-const QUAKE_SHOOTABLE_HURT_FLASH_MS = 120;
 const quakeShootableTransformSnapshots = new WeakMap<PolyMeshHandle, QuakeShootableTransformSnapshot>();
-const quakeShootableHurtFlashTimers = new WeakMap<HTMLElement, number>();
 
 export function forEachQuakeShootableHandle(
   shootable: QuakeShootableState,
   callback: (handle: PolyMeshHandle) => void,
 ): void {
+  if (shootable.frameHandles.size === 0) {
+    if (shootable.handle) callback(shootable.handle);
+    return;
+  }
   const handles = new Set(shootable.frameHandles.values());
   if (shootable.handle) handles.add(shootable.handle);
   for (const handle of handles) callback(handle);
 }
 
 export function countQuakeShootableHandles(shootable: QuakeShootableState): number {
+  if (shootable.frameHandles.size === 0) return shootable.handle ? 1 : 0;
   const handles = new Set(shootable.frameHandles.values());
   if (shootable.handle) handles.add(shootable.handle);
   return handles.size;
@@ -79,18 +81,9 @@ export function syncQuakeShootableLifecycleClassesForShootable(
 }
 
 export function flashQuakeShootable(shootable: QuakeShootableState): void {
-  const element = shootable.handle?.element;
-  if (!element) return;
-  const previousTimer = quakeShootableHurtFlashTimers.get(element);
-  if (previousTimer !== undefined) window.clearTimeout(previousTimer);
-  element.classList.remove(QUAKE_SHOOTABLE_HURT_CLASS);
-  void element.offsetWidth;
-  element.classList.add(QUAKE_SHOOTABLE_HURT_CLASS);
-  const timer = window.setTimeout(() => {
-    quakeShootableHurtFlashTimers.delete(element);
-    if (element.isConnected) element.classList.remove(QUAKE_SHOOTABLE_HURT_CLASS);
-  }, QUAKE_SHOOTABLE_HURT_FLASH_MS);
-  quakeShootableHurtFlashTimers.set(element, timer);
+  // Quake has no hurt-flash presentation and the former class has no CSS rule.
+  // Keep this boundary for the damage flow without forcing a synchronous layout.
+  void shootable;
 }
 
 export function setQuakeShootableHandleTransformIfChanged(
@@ -131,7 +124,6 @@ function syncQuakeShootableLifecycleClasses(
     );
     return;
   }
-  handle.element.classList.remove(QUAKE_SHOOTABLE_HURT_CLASS);
   if (lifecycle.deathAnimating) {
     handle.element.classList.add(QUAKE_SHOOTABLE_DYING_CLASS);
     handle.element.classList.remove(QUAKE_SHOOTABLE_CORPSE_CLASS, QUAKE_SHOOTABLE_DEAD_CLASS);

@@ -197,6 +197,7 @@ import { createQuakeMenuController } from "./runtime/menu";
 import { createQuakeMoversController } from "./runtime/movers";
 import { requestQuakeLandscapeOnMobile } from "./runtime/orientation";
 import { createQuakeMonsterStateRunner } from "./runtime/quakeMonsterStateRunner";
+import { createQuakeShootablePrewarmLeavesAt } from "./runtime/shootables/prewarmLeaves";
 import {
   normalizeQuakeUrlAngle,
   quakeUrlRouteIsDirect,
@@ -883,11 +884,14 @@ function installInspectableQuakePolycssCamera(
 }
 
 function stripQuakePolycssCameraDataAttributes(cameraElement: HTMLElement): void {
-  for (const attribute of Array.from(cameraElement.attributes)) {
-    if (attribute.name.startsWith("data-polycss-camera-")) {
-      cameraElement.removeAttribute(attribute.name);
-    }
-  }
+  cameraElement.removeAttribute("data-polycss-camera-projection");
+  cameraElement.removeAttribute("data-polycss-camera-perspective");
+  cameraElement.removeAttribute("data-polycss-camera-applied-perspective");
+  cameraElement.removeAttribute("data-polycss-camera-zoom");
+  cameraElement.removeAttribute("data-polycss-camera-distance");
+  cameraElement.removeAttribute("data-polycss-camera-rot-x");
+  cameraElement.removeAttribute("data-polycss-camera-rot-y");
+  cameraElement.removeAttribute("data-polycss-camera-target");
 }
 
 function quakeUrlRouteFromLocation(): QuakeUrlRoute {
@@ -1436,6 +1440,7 @@ type QuakePlayerControllerHandle = ReturnType<typeof createQuakePlayerController
 
 let pickups: QuakePickupControllerHandle | null = null;
 let player: QuakePlayerControllerHandle | null = null;
+let playerVisibilityRevision = 0;
 let quakeRuntimePickupSerial = 0;
 
 function getPickups(): QuakePickupControllerHandle {
@@ -1511,38 +1516,12 @@ const quakeEntityMeshes = createQuakeEntityMeshMountFlow({
   schedulePresentationResync: (handle) => world.schedulePresentationResync(handle),
 });
 
-function quakeShootablePrewarmLeavesAt(origin: [number, number, number]): Set<number> | null {
-  const visibility = currentResult?.visibility;
-  const visibleLeaves = visibility?.visibleLeavesAt(origin) ?? null;
-  const metadata = visibility?.metadata;
-  if (!visibility || !metadata || !visibleLeaves) return visibleLeaves;
-  const leafIndex = visibility.leafIndexAt(origin);
-  const leaf = metadata.leaves[leafIndex];
-  if (!leaf) return visibleLeaves;
-  const prewarmLeaves = new Set(visibleLeaves);
-  for (const adjacentLeafIndex of leaf.adjacentLeafIndexes) {
-    const adjacentLeaf = metadata.leaves[adjacentLeafIndex];
-    if (!adjacentLeaf) continue;
-    prewarmLeaves.add(adjacentLeafIndex);
-    for (const visibleLeafIndex of adjacentLeaf.visibleLeafIndexes ?? []) {
-      prewarmLeaves.add(visibleLeafIndex);
-    }
-  }
-  for (const mover of movers.debugStats().movers) {
-    if (mover.kind === "button" || mover.mode === "closed") continue;
-    const modelIndex = entityByIndex.get(mover.entityIndex)?.modelIndex;
-    if (modelIndex === undefined) continue;
-    for (const moverLeaf of world.modelLeaves(modelIndex)) {
-      const leaf = metadata.leaves[moverLeaf.leafIndex];
-      if (!leaf) continue;
-      prewarmLeaves.add(moverLeaf.leafIndex);
-      for (const visibleLeafIndex of leaf.visibleLeafIndexes ?? []) {
-        prewarmLeaves.add(visibleLeafIndex);
-      }
-    }
-  }
-  return prewarmLeaves;
-}
+const quakeShootablePrewarmLeavesAt = createQuakeShootablePrewarmLeavesAt({
+  getEntity: (entityIndex) => entityByIndex.get(entityIndex),
+  getMovers: () => movers,
+  getScene: () => currentResult,
+  modelLeaves: (modelIndex) => world.modelLeaves(modelIndex),
+});
 
 const menu = createQuakeMenuController({
   enabled: QUAKE_MENU_ENABLED,
@@ -2242,6 +2221,7 @@ player = createQuakePlayerController({
   syncWorldVisibility: (force) => {
     world.syncVisibility(force);
     shootables.syncVisibility(controls.getOrigin(), force);
+    playerVisibilityRevision++;
   },
   transitionSerial: () => quakeTransitionSerial,
   quakecRandom: (label) => shootables.nextPlayerQuakecRandom({
@@ -5574,8 +5554,10 @@ function syncPlayerCollision(): void {
 }
 
 function handleQuakeControlsChange(): void {
+  const before = playerVisibilityRevision;
   syncPlayerCollision();
-  shootables.syncVisibility(controls.getOrigin());
+  // Collision can return early, for example during a movement frame or in fly mode.
+  if (playerVisibilityRevision === before) shootables.syncVisibility(controls.getOrigin());
 }
 
 function disposeQuakeApp(): void {

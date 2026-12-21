@@ -26,7 +26,8 @@ import {
   shootableVisibilitySelectionKey,
   type QuakeShootablesVisibilitySnapshot,
 } from "./debug/churnStats";
-import { isQuakeDebugDomMetadataEnabled, markQuakeTrace } from "./debug/traceMarks";
+import { isQuakeDebugHooksEnabled } from "./debug/quakeDebug";
+import { isQuakeDebugDomMetadataEnabled, isQuakeTraceEnabled, markQuakeTrace } from "./debug/traceMarks";
 import { quakeEntityNumber } from "./entities";
 import { dotVec3, distanceSq3, normalizeVec3 } from "./math";
 import {
@@ -2213,7 +2214,6 @@ export function createQuakeShootablesController({
     const frameHandlesRemovedBefore = visibilityChurn.totalFrameHandlesRemoved;
     const visibleLeaves = visibleLeavesAt(origin);
     const prewarmLeaves = prewarmLeavesAt(origin);
-    const prewarmExtraLeaves = prewarmExtraLeafIndexes(visibleLeaves, prewarmLeaves);
     const coarseCandidates: QuakeShootableVisibilityCandidate[] = [];
     const candidates: QuakeShootableVisibilityCandidate[] = [];
     const corpseCandidates: QuakeShootableVisibilityCandidate[] = [];
@@ -2300,34 +2300,40 @@ export function createQuakeShootablesController({
     const meshHandlesRemoved = visibilityChurn.totalMeshHandlesRemoved - meshHandlesRemovedBefore;
     const frameHandlesCreated = visibilityChurn.totalFrameHandlesCreated - frameHandlesCreatedBefore;
     const frameHandlesRemoved = visibilityChurn.totalFrameHandlesRemoved - frameHandlesRemovedBefore;
-    lastVisibilitySync = {
-      atMs: startedAt,
-      force,
-      origin: [origin[0], origin[1], origin[2]],
-      visibleLeafCount: visibleLeaves?.size ?? null,
-      prewarmLeafCount: prewarmLeaves?.size ?? null,
-      prewarmExtraLeafCount: prewarmExtraLeaves?.size ?? null,
-      visibleLeafIndexes: sortedOptionalLeafIndexes(visibleLeaves),
-      prewarmLeafIndexes: sortedOptionalLeafIndexes(prewarmLeaves),
-      prewarmExtraLeafIndexes: sortedOptionalLeafIndexes(prewarmExtraLeaves),
-      candidateIndexes: [...candidates, ...corpseCandidates].map((candidate) => candidate.index),
-      corpseCandidateIndexes: corpseCandidates.map((candidate) => candidate.index),
-      prewarmCandidateIndexes: prewarmCandidates.map((candidate) => candidate.index),
-      desiredMountedIndexes: sortedDebugIndexes(mountedIndexes),
-      desiredPrewarmIndexes: sortedDebugIndexes(prewarmedIndexes),
-      beforeMountedIndexes: sortedDebugIndexes(before.mountedIndexes),
-      beforeVisibleIndexes: sortedDebugIndexes(before.visibleIndexes),
-      beforePrewarmedIndexes: sortedDebugIndexes(before.prewarmedIndexes),
-      afterMountedIndexes: sortedDebugIndexes(after.mountedIndexes),
-      afterVisibleIndexes: sortedDebugIndexes(after.visibleIndexes),
-      afterPrewarmedIndexes: sortedDebugIndexes(after.prewarmedIndexes),
-      selectionChanged,
-      selectionApplied: selectionNeedsApply,
-      meshHandlesCreated,
-      meshHandlesRemoved,
-      frameHandlesCreated,
-      frameHandlesRemoved,
-    };
+    const captureVisibilityDebug = isQuakeDebugHooksEnabled() || selectionNeedsApply || force;
+    const prewarmExtraLeaves = captureVisibilityDebug
+      ? prewarmExtraLeafIndexes(visibleLeaves, prewarmLeaves)
+      : null;
+    if (captureVisibilityDebug) {
+      lastVisibilitySync = {
+        atMs: startedAt,
+        force,
+        origin: [origin[0], origin[1], origin[2]],
+        visibleLeafCount: visibleLeaves?.size ?? null,
+        prewarmLeafCount: prewarmLeaves?.size ?? null,
+        prewarmExtraLeafCount: prewarmExtraLeaves?.size ?? null,
+        visibleLeafIndexes: sortedOptionalLeafIndexes(visibleLeaves),
+        prewarmLeafIndexes: sortedOptionalLeafIndexes(prewarmLeaves),
+        prewarmExtraLeafIndexes: sortedOptionalLeafIndexes(prewarmExtraLeaves),
+        candidateIndexes: [...candidates, ...corpseCandidates].map((candidate) => candidate.index),
+        corpseCandidateIndexes: corpseCandidates.map((candidate) => candidate.index),
+        prewarmCandidateIndexes: prewarmCandidates.map((candidate) => candidate.index),
+        desiredMountedIndexes: sortedDebugIndexes(mountedIndexes),
+        desiredPrewarmIndexes: sortedDebugIndexes(prewarmedIndexes),
+        beforeMountedIndexes: sortedDebugIndexes(before.mountedIndexes),
+        beforeVisibleIndexes: sortedDebugIndexes(before.visibleIndexes),
+        beforePrewarmedIndexes: sortedDebugIndexes(before.prewarmedIndexes),
+        afterMountedIndexes: sortedDebugIndexes(after.mountedIndexes),
+        afterVisibleIndexes: sortedDebugIndexes(after.visibleIndexes),
+        afterPrewarmedIndexes: sortedDebugIndexes(after.prewarmedIndexes),
+        selectionChanged,
+        selectionApplied: selectionNeedsApply,
+        meshHandlesCreated,
+        meshHandlesRemoved,
+        frameHandlesCreated,
+        frameHandlesRemoved,
+      };
+    }
     recordQuakeShootablesVisibilitySync(visibilityChurn, startedAt, {
       force,
       selectionChanged,
@@ -2680,14 +2686,16 @@ export function createQuakeShootablesController({
       handle.element.dataset.entityIndex = String(entity.index);
       handle.element.dataset.classname = entity.classname;
     }
-    markQuakeTrace("shootable-mesh-create", {
-      entity: entity.index,
-      class: entity.classname,
-      enemy: usesEnemyRuntime,
-      frame: frameIndex,
-      leaves: handle.element.querySelectorAll("b,i,s,u").length,
-      model: Boolean(model),
-    });
+    if (isQuakeTraceEnabled()) {
+      markQuakeTrace("shootable-mesh-create", {
+        entity: entity.index,
+        class: entity.classname,
+        enemy: usesEnemyRuntime,
+        frame: frameIndex,
+        leaves: handle.element.querySelectorAll("b,i,s,u").length,
+        model: Boolean(model),
+      });
+    }
     handle.setTransform({
       position: pointToPoly(entity.origin),
       rotation: [

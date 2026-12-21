@@ -43,8 +43,6 @@ const QUAKE_SEMANTIC_RESIDENCY_DEFAULT_FRONTIER_HOPS = 1;
 const QUAKE_SEMANTIC_RESIDENCY_MAX_FRONTIER_HOPS = 4;
 const quakeTextureAnimationActiveLeaves = new WeakSet<HTMLElement>();
 const quakeTextureAnimationMetadataByLeaf = new WeakMap<HTMLElement, QuakeTextureAnimationMetadata>();
-const quakeTextureAnimationPresentationObservers = new WeakMap<HTMLElement, MutationObserver>();
-const quakeMeshPresentationObservers = new WeakMap<HTMLElement, MutationObserver>();
 const quakeBackfaceVisibleLeaves = new WeakSet<HTMLElement>();
 
 export interface QuakeFaceLeaf {
@@ -69,6 +67,7 @@ export interface QuakeFaceLeaf {
   previous?: QuakeFaceLeaf;
   next?: QuakeFaceLeaf;
   mounted: boolean;
+  presentationNormalized: boolean;
   baseTransform: string;
   baseBackgroundImage: string;
   baseBackgroundPosition: string;
@@ -204,7 +203,8 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
   let visibleFaceKey = "";
   let visibleLeafIndex: number | null = null;
   const preloadedButtonImages = new Set<HTMLImageElement>();
-  let presentationResyncTasks = new Set<QuakePresentationResyncTask>();
+  const presentationResyncTasks = new Set<QuakePresentationResyncTask>();
+  const presentation = createQuakeLeafPresentation();
   let visibilityChurn = createQuakeWorldVisibilityChurnStats();
   let semanticResidencyQueue: QuakeFaceLeaf[] = [];
   let semanticResidencyQueueFrame: number | null = null;
@@ -220,11 +220,13 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
   let visibleAtlasPageReadyPromise: Promise<void> = Promise.resolve();
   let visibleAtlasPrewarmReadyPromise: Promise<void> = Promise.resolve();
   let visibleWorldTextureReadyPromise: Promise<void> = Promise.resolve();
+  let mountedWorldTexturesDirty = true;
   let debugShellVisible = false;
 
   const clear = (): void => {
     cancelSemanticResidencyQueue();
     clearPresentationResyncTimers();
+    presentation.clear();
     currentHandle?.remove();
     currentLightstyleOverlayHandle?.remove();
     currentHandle = null;
@@ -249,6 +251,7 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
     visibleAtlasPageReadyPromise = Promise.resolve();
     visibleAtlasPrewarmReadyPromise = Promise.resolve();
     visibleWorldTextureReadyPromise = Promise.resolve();
+    mountedWorldTexturesDirty = true;
   };
 
   const clearPresentationResyncTimers = (): void => {
@@ -256,6 +259,7 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
   };
 
   const mount = (result: QuakeScene): void => {
+    mountedWorldTexturesDirty = true;
     currentVisibility = result.visibility ?? null;
     semanticResidencyMetadataCache = null;
     semanticResidencyMetadataSource = null;
@@ -269,11 +273,11 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
   const pixelate = (handle = currentHandle): void => {
     if (!handle) return;
     for (const leaf of handle.element.querySelectorAll<HTMLElement>("b,i,s,u")) {
-      applyQuakeLeafPresentation(leaf);
+      presentation.apply(leaf);
     }
     hoistQuakeMeshBackgroundImages(handle.element);
     syncQuakeDebugOutlineLeavesForHandle(handle);
-    observeQuakeMeshPresentation(handle.element);
+    presentation.observeMesh(handle.element);
   };
 
   const schedulePresentationResync = (handle?: PolyMeshHandle | null): Promise<void> => {
@@ -293,7 +297,7 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
             if (handle) {
               pixelate(handle);
             } else {
-              for (const leaf of quakeLeaves) applyQuakeLeafPresentation(leaf.element);
+              for (const leaf of quakeLeaves) presentation.apply(leaf.element, leaf);
               syncQuakeDebugOutlineLeavesForHandle(currentHandle);
               syncQuakeDebugOutlineLeavesForHandle(currentLightstyleOverlayHandle);
             }
@@ -326,6 +330,7 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
     for (const leaf of modelLeaves.get(modelIndex) ?? []) {
       if (Boolean(leaf.modelHidden) === hidden) continue;
       leaf.modelHidden = hidden;
+      mountedWorldTexturesDirty = true;
       // Even a forced sync reuses the last face group. Re-evaluate it after a gate changes.
       visibleFaceKey = "";
       if (hidden) setQuakeLeafMounted(leaf, false);
@@ -338,14 +343,21 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
       recordQuakeWorldVisibilitySync(visibilityChurn, "no-handle", startedAt, { force });
       return;
     }
+    if (force) mountedWorldTexturesDirty = true;
     options.syncPickupsVisibility(origin);
     if (debugShellVisible) {
+      if (!force && visibleFaceKey === "debug-shell") {
+        recordQuakeWorldVisibilitySync(visibilityChurn, "same-key", startedAt, { force });
+        return;
+      }
       mountAllQuakeWorldLeaves(startedAt, force, "debug-shell");
       return;
     }
     const nextLeafIndexValue = currentVisibility?.leafIndexAt(origin);
     const nextLeafIndex = Number.isInteger(nextLeafIndexValue) ? nextLeafIndexValue : null;
-    syncWorldAtlasResidencyPages(nextLeafIndex);
+    if (force || nextLeafIndex !== visibleLeafIndex || !visibleAtlasPageKey) {
+      syncWorldAtlasResidencyPages(nextLeafIndex);
+    }
     const prevLeafIndex = visibleLeafIndex;
     const prevVisibleFaceKey = visibleFaceKey || null;
     const visibleFaceGroup = currentVisibility?.visibleFaceGroupAt(origin) ?? null;
@@ -355,7 +367,7 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
       let removedLeaves = 0;
       if (visibleFaceKey === "all") {
         visibleLeafIndex = nextLeafIndex;
-        syncMountedAtlasResidencyPages();
+        if (force) syncMountedAtlasResidencyPages();
         recordQuakeWorldVisibilitySync(visibilityChurn, "same-key", startedAt, { force });
         if (force) {
           markQuakeTrace("world-visibility", {
@@ -413,16 +425,17 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
     if (nextKey === visibleFaceKey) {
       const leafChanged = nextLeafIndex !== visibleLeafIndex;
       visibleLeafIndex = nextLeafIndex;
-      syncMountedAtlasResidencyPages();
+      if (force) syncMountedAtlasResidencyPages();
       recordQuakeWorldVisibilitySync(visibilityChurn, "same-key", startedAt, {
         force,
         pvsFaceCount: visibleFaces.size,
       });
       if (leafChanged || force) {
+        const mountedLeafCount = countMountedQuakeLeaves();
         recordResidencyTransition({
           force,
-          mountedLeafCountBefore: countMountedQuakeLeaves(),
-          mountedLeafCountAfter: countMountedQuakeLeaves(),
+          mountedLeafCountBefore: mountedLeafCount,
+          mountedLeafCountAfter: mountedLeafCount,
           nextLeafIndex,
           nextVisibleFaceKey: nextKey,
           prevLeafIndex,
@@ -530,16 +543,16 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
     if (nextKey === visibleFaceKey) {
       const leafChanged = transitionContext.nextLeafIndex !== visibleLeafIndex;
       visibleLeafIndex = transitionContext.nextLeafIndex;
-      const now = performance.now();
-      const mountedLeafCountBefore = countMountedQuakeLeaves();
+      const recordTransition = force || leafChanged || semanticResidencyQueue.length > 0;
+      const mountedLeafCountBefore = recordTransition ? countMountedQuakeLeaves() : 0;
       const queueResult = force
-        ? applySemanticResidencyQueue(now, residencyOptions.budget)
+        ? applySemanticResidencyQueue(performance.now(), residencyOptions.budget)
         : emptyResidencyQueueApplyResult();
-      syncMountedAtlasResidencyPages();
-      const mountedLeafCountAfter = countMountedQuakeLeaves();
+      if (force) syncMountedAtlasResidencyPages();
       if (semanticResidencyQueue.length > 0) scheduleSemanticResidencyQueue(residencyOptions);
       updateSemanticResidencyStats(residencyOptions, {
         metadataAvailable: true,
+        reuseDrift: !force && semanticResidencyStats.metadataAvailable,
         queuedAddedLeaves: queueResult.addedLeaves,
         syncAddedLeaves: 0,
         removedLeaves: 0,
@@ -549,13 +562,13 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
         pvsFaceCount: visibleFaces.size,
         addedLeaves: queueResult.addedLeaves,
       });
-      if (leafChanged || force || queueResult.addedLeaves > 0 || semanticResidencyQueue.length > 0) {
+      if (recordTransition) {
         recordResidencyTransition({
           addCount: queueResult.addedLeaves,
           deferCount: semanticResidencyQueue.length,
           force,
           mountedLeafCountBefore,
-          mountedLeafCountAfter,
+          mountedLeafCountAfter: force ? countMountedQuakeLeaves() : mountedLeafCountBefore,
           mutationJsMs: queueResult.mutationJsMs,
           nextLeafIndex: transitionContext.nextLeafIndex,
           nextVisibleFaceKey: nextKey,
@@ -940,6 +953,7 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
     residencyOptions: QuakeSemanticResidencyOptions,
     details: {
       metadataAvailable: boolean;
+      reuseDrift?: boolean;
       currentLeafIndex?: number | null;
       immediateLeaves?: number;
       frontierLeaves?: number;
@@ -949,7 +963,7 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
       removedLeaves?: number;
     },
   ): void => {
-    const drift = measureSemanticResidencyDrift();
+    const drift = details.reuseDrift ? semanticResidencyStats : measureSemanticResidencyDrift();
     semanticResidencyStats = {
       ...semanticResidencyStats,
       enabled: residencyOptions.enabled,
@@ -1003,8 +1017,9 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
   const setQuakeLeafMounted = (leaf: QuakeFaceLeaf, mounted: boolean, now = performance.now()): number => {
     if (leaf.modelHidden) mounted = false;
     if (leaf.mounted === mounted) return 0;
+    if (leaf.meshKind === "world") mountedWorldTexturesDirty = true;
     if (mounted) {
-      applyQuakeLeafPresentation(leaf.element);
+      presentation.apply(leaf.element, leaf);
       options.applyMoverLeafTransform(leaf);
       options.syncButtonLeafVisual(leaf);
       syncQuakeLightstyleLeafAnimationClock(leaf.element, leaf.lightstyleStyleId, now);
@@ -1085,6 +1100,7 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
 
   const setDebugShellVisible = (visible: boolean): void => {
     if (debugShellVisible === visible) return;
+    mountedWorldTexturesDirty = true;
     debugShellVisible = visible;
     if (visible) {
       mountAllQuakeWorldLeaves(performance.now(), true, "debug-shell-enable");
@@ -1142,12 +1158,20 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
   };
 
   const waitForVisibleAtlasPages = (): Promise<void> => visibleAtlasPageReadyPromise;
-  const waitForVisibleTextures = (): Promise<void> =>
-    Promise.all([
+  const waitForVisibleTextures = (): Promise<void> => {
+    if (mountedWorldTexturesDirty && currentHandle) {
+      visibleWorldTextureReadyPromise = preloadQuakeRenderBundleElementAssets(
+        currentHandle.element,
+        mountedWorldTextureElements(),
+      );
+      mountedWorldTexturesDirty = false;
+    }
+    return Promise.all([
       visibleAtlasPageReadyPromise,
       visibleAtlasPrewarmReadyPromise,
       visibleWorldTextureReadyPromise,
     ]).then(() => undefined);
+  };
 
   const syncWorldAtlasResidencyPages = (leafIndex: number | null): void => {
     const atlasResidency = currentRenderBundle?.atlasResidency;
@@ -1189,18 +1213,6 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
         visibleAtlasPageReadyPromise = preloadQuakeRenderBundleAtlasPages(currentRenderBundle, nextPages);
       }
     }
-    syncMountedWorldTextureReadiness();
-  };
-
-  const syncMountedWorldTextureReadiness = (): void => {
-    if (!currentHandle) {
-      visibleWorldTextureReadyPromise = Promise.resolve();
-      return;
-    }
-    visibleWorldTextureReadyPromise = preloadQuakeRenderBundleElementAssets(
-      currentHandle.element,
-      mountedWorldTextureElements(),
-    );
   };
 
   const mountedWorldTextureElements = (): HTMLElement[] => {
@@ -1232,8 +1244,8 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
     if (leaf.meshKind !== "world" || !currentHandle || !currentRenderBundle) return;
     const pageIndex = currentRenderBundle.atlasResidency?.leafPageIndexes[leaf.leafIndex];
     if (!Number.isInteger(pageIndex) || pageIndex < 0) return;
-    exposeQuakeRenderBundleAtlasPages(currentHandle.element, currentRenderBundle, [pageIndex]);
     if (visibleAtlasPageSet.has(pageIndex)) return;
+    exposeQuakeRenderBundleAtlasPages(currentHandle.element, currentRenderBundle, [pageIndex]);
     visibleAtlasPageSet.add(pageIndex);
     visibleAtlasPageKey = [...visibleAtlasPageSet].sort((a, b) => a - b).join(",");
     const pagePromise = preloadQuakeRenderBundleAtlasPages(currentRenderBundle, [pageIndex]);
@@ -1288,14 +1300,12 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
       const lightstyleStyleId = Number.isInteger(lightstyleAnimation) ? lightstyleAnimation : undefined;
       const buttonBaseTexture = leaf.dataset.base;
       const buttonPressedTexture = leaf.dataset.pressed;
-      const textureAnimationMetadata = registerQuakeTextureAnimationLeaf(leaf);
       const tagName = leaf.tagName.toLowerCase();
       const normalizedTextureName = textureName?.toLowerCase() ?? "";
       const skyTexture = normalizedTextureName.startsWith("sky");
       const specialTexture = normalizedTextureName.startsWith("*");
       if (specialTexture) quakeBackfaceVisibleLeaves.add(leaf);
-      applyQuakeLeafPresentation(leaf);
-      stripQuakeWorldLeafMetadata(leaf);
+      const textureAnimated = presentation.apply(leaf);
       if (meshKind === "world") {
         leaf.removeAttribute("data-ls-anim");
         leaf.removeAttribute("data-ls-pattern");
@@ -1317,13 +1327,14 @@ export function createQuakeWorldController(options: QuakeWorldControllerOptions)
         ...(buttonPressedTexture ? { buttonPressedTexture } : {}),
         skyTexture,
         specialTexture,
-        textureAnimated: textureAnimationMetadata !== undefined,
+        textureAnimated,
         lightstyleAnimated: lightstyleStyleId !== undefined || Number.isInteger(lightstyleValue),
         ...(lightstyleStyleId !== undefined ? { lightstyleStyleId } : {}),
         element: leaf,
         parent,
         ...(previous ? { previous } : {}),
         mounted: true,
+        presentationNormalized: true,
         baseTransform: leaf.style.transform,
         baseBackgroundImage: leaf.style.backgroundImage,
         baseBackgroundPosition: leaf.style.backgroundPosition,
@@ -1438,18 +1449,15 @@ function createQuakeWorldSemanticResidencyStats(): QuakeWorldSemanticResidencySt
   };
 }
 
+let semanticResidencyCache: { search: string; options: QuakeSemanticResidencyOptions } | undefined;
+
 function getQuakeSemanticResidencyOptions(): QuakeSemanticResidencyOptions {
-  if (typeof window === "undefined") {
-    return {
-      enabled: false,
-      budget: QUAKE_SEMANTIC_RESIDENCY_DEFAULT_BUDGET,
-      frontierHops: QUAKE_SEMANTIC_RESIDENCY_DEFAULT_FRONTIER_HOPS,
-    };
-  }
-  const params = new URLSearchParams(window.location.search);
+  const search = typeof window === "undefined" ? "" : window.location.search;
+  if (search === semanticResidencyCache?.search) return semanticResidencyCache.options;
+  const params = new URLSearchParams(search);
   const flag = params.get("debugWorldSemanticResidency");
   const enabled = flag !== null && flag !== "0" && flag !== "false";
-  return {
+  const options = {
     enabled,
     budget: clampedIntegerParam(
       params.get("debugWorldSemanticResidencyBudget"),
@@ -1464,6 +1472,8 @@ function getQuakeSemanticResidencyOptions(): QuakeSemanticResidencyOptions {
       QUAKE_SEMANTIC_RESIDENCY_MAX_FRONTIER_HOPS,
     ),
   };
+  semanticResidencyCache = { search, options };
+  return options;
 }
 
 function getQuakeWorldMaterialOptions(): QuakeWorldMaterialOptions {
@@ -1523,10 +1533,6 @@ function stripQuakeWorldMeshMetadata(element: HTMLElement): void {
   stripPolyMeshMetadata(element);
 }
 
-function stripQuakeWorldLeafMetadata(leaf: HTMLElement): void {
-  stripQuakeLeafMetadata(leaf);
-}
-
 export function injectQuakeWorldAnimations(): void {
   const lightstyle = document.getElementById("quake-lightstyle-animations") ?? document.createElement("style");
   lightstyle.id = "quake-lightstyle-animations";
@@ -1543,9 +1549,87 @@ export function quakeCssUrl(url: string): string {
   return `url("${url.replace(/["\\\n\r\f]/g, "\\$&")}")`;
 }
 
-function applyQuakeLeafPresentation(leaf: HTMLElement): void {
+// A scene owns its observers. Sharing them across targets lets removed projectiles
+// be collected without keeping a strong list of every mesh until the next map.
+function createQuakeLeafPresentation() {
+  let meshObserver: MutationObserver | null = null;
+  let textureObserver: MutationObserver | null = null;
+  let observedMeshes = new WeakSet<HTMLElement>();
+  const pendingMeshes = new Set<HTMLElement>();
+  const pendingTextures = new Set<HTMLElement>();
+  let frame: number | null = null;
+
+  function schedule(): void {
+    if (frame !== null) return;
+    frame = window.requestAnimationFrame(() => {
+      frame = null;
+      for (const mesh of pendingMeshes) {
+        for (const leaf of mesh.querySelectorAll<HTMLElement>("b,i,s,u")) apply(leaf);
+        hoistQuakeMeshBackgroundImages(mesh);
+      }
+      pendingMeshes.clear();
+      for (const leaf of pendingTextures) {
+        if (quakeTextureAnimationLeafNeedsPresentation(leaf)) applyQuakeTextureAnimationLeafPresentation(leaf);
+      }
+      pendingTextures.clear();
+    });
+  }
+
+  function observeMesh(mesh: HTMLElement): void {
+    if (observedMeshes.has(mesh)) return;
+    observedMeshes.add(mesh);
+    meshObserver ??= new MutationObserver((records) => {
+      for (const record of records) {
+        let target: HTMLElement | null = record.target as HTMLElement;
+        while (target && !observedMeshes.has(target)) target = target.parentElement;
+        if (target) pendingMeshes.add(target);
+      }
+      if (pendingMeshes.size) schedule();
+    });
+    meshObserver.observe(mesh, { attributes: true, attributeFilter: ["style"], subtree: true });
+  }
+
+  function observeTexture(leaf: HTMLElement): void {
+    textureObserver ??= new MutationObserver((records) => {
+      for (const record of records) {
+        const target = record.target as HTMLElement;
+        if (quakeTextureAnimationLeafNeedsPresentation(target)) pendingTextures.add(target);
+      }
+      if (pendingTextures.size) schedule();
+    });
+    textureObserver.observe(leaf, { attributes: true, attributeFilter: ["style"] });
+  }
+
+  function apply(leaf: HTMLElement, record?: QuakeFaceLeaf): boolean {
+    if (record?.presentationNormalized) {
+      if (record.textureAnimated) applyQuakeTextureAnimationLeafPresentation(leaf);
+      return record.textureAnimated;
+    }
+    const animation = registerQuakeTextureAnimationLeaf(leaf);
+    if (animation) {
+      observeTexture(leaf);
+      applyQuakeTextureAnimationLeafPresentation(leaf);
+    }
+    normalizeQuakeLeafPresentation(leaf);
+    return Boolean(animation);
+  }
+
+  function clear(): void {
+    meshObserver?.disconnect();
+    textureObserver?.disconnect();
+    meshObserver = textureObserver = null;
+    observedMeshes = new WeakSet();
+    if (frame !== null) window.cancelAnimationFrame(frame);
+    frame = null;
+    pendingMeshes.clear();
+    pendingTextures.clear();
+  }
+
+  return { apply, clear, observeMesh };
+}
+
+function normalizeQuakeLeafPresentation(leaf: HTMLElement): void {
   leaf.style.removeProperty("filter");
-  applyQuakeTextureAnimationLeafPresentation(leaf);
   const backfaceVisible = quakeBackfaceVisibleLeaves.has(leaf) ||
     quakeLeafUsesSpecialTexture(leaf);
   if (backfaceVisible) {
@@ -1562,7 +1646,7 @@ function quakeLeafUsesSpecialTexture(leaf: HTMLElement): boolean {
 }
 
 function stripQuakeLeafMetadata(leaf: HTMLElement): void {
-  leaf.removeAttribute("data-poly-index");
+  if (leaf.hasAttribute("data-poly-index")) leaf.removeAttribute("data-poly-index");
   leaf.removeAttribute("data-f");
   leaf.removeAttribute("data-m");
   leaf.removeAttribute("data-e");
@@ -1604,24 +1688,6 @@ function stripQuakeLeafStyleMetadata(leaf: HTMLElement): void {
   leaf.style.removeProperty("--pnx");
   leaf.style.removeProperty("--pny");
   leaf.style.removeProperty("--pnz");
-}
-
-function observeQuakeMeshPresentation(element: HTMLElement): void {
-  if (quakeMeshPresentationObservers.has(element)) return;
-  let pending = false;
-  const observer = new MutationObserver(() => {
-    if (pending) return;
-    pending = true;
-    window.requestAnimationFrame(() => {
-      pending = false;
-      for (const leaf of element.querySelectorAll<HTMLElement>("b,i,s,u")) {
-        applyQuakeLeafPresentation(leaf);
-      }
-      hoistQuakeMeshBackgroundImages(element);
-    });
-  });
-  observer.observe(element, { attributes: true, attributeFilter: ["style"], subtree: true });
-  quakeMeshPresentationObservers.set(element, observer);
 }
 
 function hoistQuakeMeshBackgroundImages(element: HTMLElement): void {
@@ -1777,7 +1843,6 @@ function registerQuakeTextureAnimationLeaf(leaf: HTMLElement): QuakeTextureAnima
 function applyQuakeTextureAnimationLeafPresentation(leaf: HTMLElement): void {
   const animation = quakeTextureAnimationMetadataByLeaf.get(leaf) ?? registerQuakeTextureAnimationLeaf(leaf);
   if (!animation) return;
-  observeQuakeTextureAnimationLeafPresentation(leaf);
   if (quakeTextureAnimationActiveLeaves.has(leaf)) return;
   if (quakeLeafDebugOutlineBackgroundIsApplied(leaf)) return;
   leaf.style.backgroundImage = quakeCssUrl(animation.sprite);
@@ -1789,20 +1854,6 @@ function applyQuakeTextureAnimationLeafPresentation(leaf: HTMLElement): void {
   leaf.style.animationTimingFunction = "linear";
   leaf.style.animationIterationCount = "infinite";
   syncQuakeTextureAnimationLeafAnimationClock(leaf);
-}
-
-function observeQuakeTextureAnimationLeafPresentation(leaf: HTMLElement): void {
-  if (quakeTextureAnimationPresentationObservers.has(leaf)) return;
-  const observer = new MutationObserver(() => {
-    if (!quakeTextureAnimationLeafNeedsPresentation(leaf)) return;
-    window.requestAnimationFrame(() => {
-      if (quakeTextureAnimationLeafNeedsPresentation(leaf)) {
-        applyQuakeTextureAnimationLeafPresentation(leaf);
-      }
-    });
-  });
-  observer.observe(leaf, { attributes: true, attributeFilter: ["style"] });
-  quakeTextureAnimationPresentationObservers.set(leaf, observer);
 }
 
 function quakeTextureAnimationLeafNeedsPresentation(leaf: HTMLElement): boolean {

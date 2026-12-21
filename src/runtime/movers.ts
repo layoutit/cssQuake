@@ -130,6 +130,12 @@ export interface QuakeMoversController {
   restoreProgress: (snapshot: QuakeMoversProgressSnapshot) => void;
   snapshotProgress: () => QuakeMoversProgressSnapshot;
   debugStats: () => QuakeMoversDebugStats;
+  /**
+   * Changes only when the set of non-button movers that can expose extra PVS
+   * leaves changes. Callers can safely cache derived leaf sets by this value.
+   */
+  openMoverRevision: () => number;
+  forEachOpenMover: (callback: (entityIndex: number) => void) => void;
   touchingDoorTriggerFields: (origin: [number, number, number], eyeHeight: number) => QuakeTouchedTrigger[];
 }
 
@@ -142,6 +148,14 @@ export function createQuakeMoversController(options: QuakeMoversControllerOption
   let moverFrame: number | null = null;
   let moverTime = 0;
   let moverPausedAt = 0;
+  let openMoverRevision = 0;
+
+  const moverOpensPrewarmLeaves = (state: QuakeMoverState): boolean =>
+    state.kind !== "button" && state.mode !== "closed";
+
+  const updateOpenMoverRevision = (wasOpen: boolean, state: QuakeMoverState): void => {
+    if (wasOpen !== moverOpensPrewarmLeaves(state)) openMoverRevision++;
+  };
 
   const clear = (): void => {
     if (moverFrame !== null) {
@@ -155,6 +169,7 @@ export function createQuakeMoversController(options: QuakeMoversControllerOption
     moverTime = 0;
     moverPausedAt = 0;
     pivot = { x: 0, y: 0, z: 0 };
+    openMoverRevision++;
   };
 
   const setup = (
@@ -202,12 +217,14 @@ export function createQuakeMoversController(options: QuakeMoversControllerOption
   };
 
   const activateMover = (state: QuakeMoverState): boolean => {
+    const wasOpen = moverOpensPrewarmLeaves(state);
     if (state.kind === "plat") return activatePlat(state);
 
     if (state.mode === "opening") return false;
     if (state.mode === "open") {
       if (state.toggle) {
         state.mode = "closing";
+        updateOpenMoverRevision(wasOpen, state);
         startLoop();
         return true;
       }
@@ -216,25 +233,30 @@ export function createQuakeMoversController(options: QuakeMoversControllerOption
     }
     if (state.mode === "closing") {
       state.mode = "opening";
+      updateOpenMoverRevision(wasOpen, state);
       fireMoverTarget(state);
       startLoop();
       return true;
     }
     state.mode = "opening";
+    updateOpenMoverRevision(wasOpen, state);
     fireMoverTarget(state);
     startLoop();
     return true;
   };
 
   const activatePlat = (state: QuakeMoverState): boolean => {
+    const wasOpen = moverOpensPrewarmLeaves(state);
     if (state.targetedPlatPrimed && state.mode === "open") {
       state.targetedPlatPrimed = false;
       state.mode = "closing";
+      updateOpenMoverRevision(wasOpen, state);
       startLoop();
       return true;
     }
     if (state.mode === "closed") {
       state.mode = "opening";
+      updateOpenMoverRevision(wasOpen, state);
       startLoop();
       return true;
     }
@@ -310,6 +332,7 @@ export function createQuakeMoversController(options: QuakeMoversControllerOption
     for (const entry of Array.isArray(snapshot.movers) ? snapshot.movers : []) {
       const state = movers.get(entry.entityIndex);
       if (!state) continue;
+      const wasOpen = moverOpensPrewarmLeaves(state);
       state.offset = quakeMoverProgressVec3(entry.offset, state.offset);
       state.lastOffset = quakeMoverProgressVec3(entry.lastOffset, state.lastOffset);
       state.mode = quakeMoverProgressMode(entry.mode, state.mode);
@@ -328,6 +351,7 @@ export function createQuakeMoversController(options: QuakeMoversControllerOption
       } else {
         delete state.pathNextTarget;
       }
+      updateOpenMoverRevision(wasOpen, state);
       options.applyState(state, false);
     }
     if ([...movers.values()].some(moverLoopActive)) startLoop();
@@ -351,7 +375,9 @@ export function createQuakeMoversController(options: QuakeMoversControllerOption
     let active = false;
 
     for (const state of movers.values()) {
+      const wasOpen = moverOpensPrewarmLeaves(state);
       const changed = updateMover(state, now, dt);
+      updateOpenMoverRevision(wasOpen, state);
       if (changed) options.applyState(state, true);
       if (moverLoopActive(state)) {
         active = true;
@@ -426,7 +452,9 @@ export function createQuakeMoversController(options: QuakeMoversControllerOption
 
   const activateTrain = (state: QuakeMoverState): boolean => {
     if (state.mode === "opening") return false;
+    const wasOpen = moverOpensPrewarmLeaves(state);
     if (!startTrainToNextCorner(state)) return false;
+    updateOpenMoverRevision(wasOpen, state);
     startLoop();
     return true;
   };
@@ -641,6 +669,12 @@ export function createQuakeMoversController(options: QuakeMoversControllerOption
         targetedPlatPrimed: state.targetedPlatPrimed,
       })),
     }),
+    openMoverRevision: () => openMoverRevision,
+    forEachOpenMover: (callback) => {
+      for (const state of movers.values()) {
+        if (moverOpensPrewarmLeaves(state)) callback(state.entity.index);
+      }
+    },
     touchingDoorTriggerFields,
   };
 }

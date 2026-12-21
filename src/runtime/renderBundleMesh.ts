@@ -48,6 +48,8 @@ export type QuakeRenderBundleFrameSetHandle = PolyMeshHandle & {
 
 const renderBundleTemplateCache = new WeakMap<QuakePreparedRenderBundle, HTMLTemplateElement>();
 const renderBundleRootVarsCache = new WeakMap<QuakePreparedRenderBundle, Map<string, string>>();
+type AtlasPageMap = Map<number, { index: number; url: string; varName: string }>;
+const renderBundleAtlasPageMaps = new WeakMap<QuakePreparedRenderBundle, AtlasPageMap>();
 const renderBundleElementRootVarNames = new WeakMap<HTMLElement, Set<string>>();
 const renderBundleStyleCache = new Map<string, HTMLStyleElement | HTMLLinkElement>();
 const renderBundleStyleLoadPromises = new Map<string, Promise<void>>();
@@ -1806,12 +1808,12 @@ function removeQuakeRenderBundleAtlasResidencyRootVars(
   }
 }
 
-function quakeRenderBundleAtlasResidencyPageMap(
-  renderBundle: QuakePreparedRenderBundle,
-): Map<number, { index: number; url: string; varName: string }> | null {
+function quakeRenderBundleAtlasResidencyPageMap(renderBundle: QuakePreparedRenderBundle): AtlasPageMap | null {
+  const cached = renderBundleAtlasPageMaps.get(renderBundle);
+  if (cached) return cached;
   const pages = renderBundle.atlasResidency?.pages;
   if (renderBundle.atlasResidency?.mode !== "pvs-pages" || !pages?.length) return null;
-  const pageByIndex = new Map<number, { index: number; url: string; varName: string }>();
+  const pageByIndex: AtlasPageMap = new Map();
   for (const page of pages) {
     if (!Number.isInteger(page.index) || !page.url || !page.varName) continue;
     pageByIndex.set(page.index, {
@@ -1820,6 +1822,7 @@ function quakeRenderBundleAtlasResidencyPageMap(
       varName: page.varName,
     });
   }
+  renderBundleAtlasPageMaps.set(renderBundle, pageByIndex);
   return pageByIndex;
 }
 

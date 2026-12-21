@@ -183,7 +183,7 @@ export interface QuakePlayerControllerOptions {
   onDeath: (details: QuakePlayerDeathDetails) => QuakePlayerDeathResult | void;
   onHazardState: (kind: QuakeHazardDamage["kind"] | null) => void;
   onInventoryChanged: () => void;
-  onRespawn: (scene: QuakeScene, origin: [number, number, number]) => void;
+  onRespawn: (scene: QuakeScene, origin: [number, number, number]) => boolean | void;
   onWaterJump?: () => void;
   pointToPoly: (point: { x: number; y: number; z: number }) => Vec3;
   resolveShootablesCollision: (
@@ -615,6 +615,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     currentCrouching = false;
     lastMoveWaterLevel = 0;
     waterJump = null;
+    lastGroundEntityIndex = null;
     currentGroundZ = collisionWorld?.floorAt(
       spawn.origin[0],
       spawn.origin[1],
@@ -892,6 +893,7 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
     stopMoveFrame();
     waterJump = null;
     moveVelocity = [0, 0, 0];
+    lastGroundEntityIndex = null;
     nextDamageAt = performance.now() + QUAKE_DAMAGE_INTERVAL_MS;
     stopFalling();
     stopPush();
@@ -901,8 +903,8 @@ export function createQuakePlayerController(options: QuakePlayerControllerOption
       : createInitialInventory();
     options.onInventoryChanged();
     options.onHazardState(null);
-    options.onRespawn(scene, lastValidOrigin);
-    spawn(scene.spawn);
+    const respawnedPlayer = options.onRespawn(scene, lastValidOrigin);
+    if (respawnedPlayer !== true) spawn(scene.spawn);
     const origin = lastValidOrigin;
     const triggers = options.syncTouchedTriggers(origin);
     options.syncHazards(origin, triggers);

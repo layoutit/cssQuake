@@ -43,6 +43,8 @@ export interface QuakeMapLoadOptions {
   carryoverInventory?: QuakeLevelCarryoverParms | null;
   loadingStatus?: string;
   preserveLoadingConsole?: boolean;
+  serverflags?: number;
+  skill?: number;
   urlMode?: QuakeUrlUpdateMode;
   resumeGameplay?: boolean;
   view?: QuakeUrlView | null;
@@ -72,8 +74,14 @@ export interface QuakeAppMapLoaderOptions<TView, TWeapon = unknown> {
   onBeforeLoadStart?(): void;
   onCurrentMapChange(mapName: string): void;
   onLoadSettled?(): void;
+  onServerFlagsChange?(serverflags: number): void;
+  onSkillChange?(skill: number): void;
   preloadMapAssets(mapName: string, progress: QuakeLoadingProgressTracker): Promise<void>;
-  preloadSceneAssets(scene: QuakeScene, progress: QuakeLoadingProgressTracker): Promise<void>;
+  preloadSceneAssets(
+    scene: QuakeScene,
+    progress: QuakeLoadingProgressTracker,
+    preloadOptions?: { skill?: number },
+  ): Promise<void>;
   preloadWeapon(progress: QuakeLoadingProgressTracker, activeWeapon?: QuakeWeaponId | null): Promise<TWeapon>;
   resumeGameplayAfterMapLoad(): void;
   sceneUrl(mapName: string): string | undefined;
@@ -298,7 +306,14 @@ export function createQuakeAppMapLoader<TView, TWeapon = unknown>(
         weaponPromise.catch(() => undefined);
         const scene = await scenePromise;
         if (isStale()) return false;
-        await options.preloadSceneAssets(scene, progress);
+        const preloadSkill = typeof loadOptions.skill === "number" && Number.isFinite(loadOptions.skill)
+          ? loadOptions.skill
+          : undefined;
+        await options.preloadSceneAssets(
+          scene,
+          progress,
+          preloadSkill !== undefined ? { skill: preloadSkill } : undefined,
+        );
         if (isStale()) return false;
         await options.preloadMapAssets(nextMapName, progress);
         if (isStale()) return false;
@@ -308,7 +323,15 @@ export function createQuakeAppMapLoader<TView, TWeapon = unknown>(
         }
         options.mountScene(
           scene,
-          () => options.onCurrentMapChange(nextMapName),
+          () => {
+            if (typeof loadOptions.skill === "number" && Number.isFinite(loadOptions.skill)) {
+              options.onSkillChange?.(loadOptions.skill);
+            }
+            if (typeof loadOptions.serverflags === "number" && Number.isFinite(loadOptions.serverflags)) {
+              options.onServerFlagsChange?.(loadOptions.serverflags);
+            }
+            options.onCurrentMapChange(nextMapName);
+          },
           { carryoverInventory: effectiveCarryover, mapName: nextMapName },
         );
         if (isStale()) return false;

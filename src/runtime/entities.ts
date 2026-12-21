@@ -21,6 +21,13 @@ export interface QuakeEntitySpawnMode {
   skill?: number;
 }
 
+export function quakeSceneSupportsSkillFiltering(entities: readonly QuakeEntity[]): boolean {
+  for (const entity of entities) {
+    if ((quakeEntitySpawnflags(entity) & QUAKE_SPAWNFLAG_NOT_EASY) !== 0) return true;
+  }
+  return false;
+}
+
 export function shouldSpawnQuakeEntityForCurrentGame(entity: QuakeEntity): boolean {
   return shouldSpawnQuakeEntityForGameMode(entity, { skill: QUAKE_SINGLE_PLAYER_SKILL });
 }

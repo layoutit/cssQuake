@@ -1,6 +1,10 @@
 import type { QuakeIntermissionStats } from "./intermissionFlow";
 import type { QuakeEntity } from "../../types/quake";
-import { shouldSpawnQuakeEntityForCurrentGame } from "../entities";
+import {
+  shouldSpawnQuakeEntityForCurrentGame,
+  shouldSpawnQuakeEntityForGameMode,
+  type QuakeEntitySpawnMode,
+} from "../entities";
 
 export interface QuakeLevelStatsTotals {
   monsters: number;
@@ -80,11 +84,17 @@ export function createQuakeLevelStatsFlow(
   };
 }
 
-export function quakeLevelStatsTotalsForEntities(entities: readonly QuakeEntity[]): QuakeLevelStatsTotals {
+export function quakeLevelStatsTotalsForEntities(
+  entities: readonly QuakeEntity[],
+  mode?: QuakeEntitySpawnMode,
+): QuakeLevelStatsTotals {
   let monsters = 0;
   let secrets = 0;
   for (const entity of entities) {
-    if (!shouldSpawnQuakeEntityForCurrentGame(entity)) continue;
+    const spawns = mode
+      ? shouldSpawnQuakeEntityForGameMode(entity, mode)
+      : shouldSpawnQuakeEntityForCurrentGame(entity);
+    if (!spawns) continue;
     if (entity.classname.startsWith("monster_")) monsters++;
     if (entity.classname === "trigger_secret") secrets++;
   }

@@ -1,5 +1,5 @@
 import type { QuakeEntity, QuakePreparedRenderBundle, QuakeScene } from "../../types/quake";
-import { shouldSpawnQuakeEntityForCurrentGame } from "../entities";
+import { shouldSpawnQuakeEntityForCurrentGame, shouldSpawnQuakeEntityForGameMode } from "../entities";
 import { markQuakeTrace } from "../debug/traceMarks";
 import {
   quakeLoadingProgressGroup,
@@ -15,13 +15,18 @@ import { preloadQuakeRenderBundleAssets } from "../renderBundleMesh";
 import { quakeShootableModelPath } from "../shootables";
 import { QuakeAssetsRegeneratingError, type QuakeAssetManifest } from "./session";
 
+export interface QuakeAssetWarmupSpawnContext {
+  scene?: QuakeScene;
+  skill?: number;
+}
+
 export interface QuakeAssetWarmupFlowOptions {
   assetManifest(): QuakeAssetManifest;
   isDisposed(): boolean;
   onPickupModelLibrary(library: QuakePickupModelLibrary): void;
   onProgramMetadata(metadata: QuakeProgramMetadata): void;
-  shouldSpawnPickup?(entity: QuakeEntity): boolean;
-  shouldSpawnShootable?(entity: QuakeEntity): boolean;
+  shouldSpawnPickup?(entity: QuakeEntity, context?: QuakeAssetWarmupSpawnContext): boolean;
+  shouldSpawnShootable?(entity: QuakeEntity, context?: QuakeAssetWarmupSpawnContext): boolean;
 }
 
 export interface QuakeAssetWarmupFlow {
@@ -29,7 +34,11 @@ export interface QuakeAssetWarmupFlow {
   loadProgramMetadata(progress?: QuakeLoadingProgressTracker): Promise<void>;
   modelLibrary(): QuakePickupModelLibrary | null;
   preloadMapModelAssets(mapName: string, progress?: QuakeLoadingProgressTracker): Promise<void>;
-  preloadSceneModelAssets(scene: QuakeScene, progress?: QuakeLoadingProgressTracker): Promise<void>;
+  preloadSceneModelAssets(
+    scene: QuakeScene,
+    progress?: QuakeLoadingProgressTracker,
+    preloadOptions?: { skill?: number },
+  ): Promise<void>;
   programMetadata(): QuakeProgramMetadata | null;
 }
 
@@ -106,22 +115,29 @@ export function createQuakeAssetWarmupFlow(options: QuakeAssetWarmupFlowOptions)
   async function preloadSceneModelAssets(
     scene: QuakeScene,
     progress?: QuakeLoadingProgressTracker,
+    preloadOptions?: { skill?: number },
   ): Promise<void> {
     const library = currentModelLibrary;
     if (!library) return;
+    const spawnContext: QuakeAssetWarmupSpawnContext = {
+      scene,
+      ...(typeof preloadOptions?.skill === "number" && Number.isFinite(preloadOptions.skill)
+        ? { skill: preloadOptions.skill }
+        : {}),
+    };
     const pickupModelPaths = new Set<string>();
     const monsterModelPaths = new Set<string>();
     const runtime = scene.entityManifest.runtime;
     const entitiesByIndex = new Map(scene.entities.map((entity) => [entity.index, entity]));
     const pickupEntities = sceneEntitiesForIndexes(entitiesByIndex, runtime.pickupEntityIndexes);
     for (const entity of pickupEntities) {
-      if (!shouldSpawnPickup(entity)) continue;
+      if (!shouldSpawnPickup(entity, spawnContext)) continue;
       const modelPath = quakePickupModelPath(entity, currentProgramMetadata, scene.gameLogic);
       if (modelPath) pickupModelPaths.add(modelPath);
     }
     const shootableEntities = sceneEntitiesForIndexes(entitiesByIndex, runtime.shootableEntityIndexes);
     for (const entity of shootableEntities) {
-      if (!shouldSpawnShootable(entity)) continue;
+      if (!shouldSpawnShootable(entity, spawnContext)) continue;
       const modelPath = quakeShootableModelPath(entity, currentProgramMetadata);
       if (modelPath) monsterModelPaths.add(modelPath);
     }
@@ -141,12 +157,20 @@ export function createQuakeAssetWarmupFlow(options: QuakeAssetWarmupFlowOptions)
     ]);
   }
 
-  function shouldSpawnPickup(entity: QuakeEntity): boolean {
-    return options.shouldSpawnPickup?.(entity) ?? shouldSpawnQuakeEntityForCurrentGame(entity);
+  function shouldSpawnPickup(entity: QuakeEntity, context?: QuakeAssetWarmupSpawnContext): boolean {
+    if (options.shouldSpawnPickup) return options.shouldSpawnPickup(entity, context);
+    if (typeof context?.skill === "number" && Number.isFinite(context.skill)) {
+      return shouldSpawnQuakeEntityForGameMode(entity, { skill: context.skill });
+    }
+    return shouldSpawnQuakeEntityForCurrentGame(entity);
   }
 
-  function shouldSpawnShootable(entity: QuakeEntity): boolean {
-    return options.shouldSpawnShootable?.(entity) ?? shouldSpawnQuakeEntityForCurrentGame(entity);
+  function shouldSpawnShootable(entity: QuakeEntity, context?: QuakeAssetWarmupSpawnContext): boolean {
+    if (options.shouldSpawnShootable) return options.shouldSpawnShootable(entity, context);
+    if (typeof context?.skill === "number" && Number.isFinite(context.skill)) {
+      return shouldSpawnQuakeEntityForGameMode(entity, { skill: context.skill });
+    }
+    return shouldSpawnQuakeEntityForCurrentGame(entity);
   }
 
   return {

@@ -260,7 +260,7 @@ export function quakePickupSoundPath(
   gameLogic: QuakeGameLogicFacts | null = null,
 ): string {
   return quakeGameLogicResolvedPickupFact(gameLogic, entity.index)?.feedback?.sound ??
-    QUAKE_SOUND_EVENT_CANDIDATES[pickupSoundEvent(entity)][0];
+    (entity.classname === "item_sigil" ? "misc/runekey.wav" : QUAKE_SOUND_EVENT_CANDIDATES[pickupSoundEvent(entity)][0]);
 }
 
 function quakePickupSoundCandidates(
@@ -268,16 +268,19 @@ function quakePickupSoundCandidates(
   gameLogic: QuakeGameLogicFacts | null,
 ): string[] {
   const eventCandidates = QUAKE_SOUND_EVENT_CANDIDATES[pickupSoundEvent(entity)];
-  const factSound = quakeGameLogicResolvedPickupFact(gameLogic, entity.index)?.feedback?.sound;
-  if (!factSound) return eventCandidates;
-  return [factSound, ...eventCandidates.filter((candidate) => soundKey(candidate) !== soundKey(factSound))];
+  const preferredSound = quakeGameLogicResolvedPickupFact(gameLogic, entity.index)?.feedback?.sound ??
+    (entity.classname === "item_sigil" ? "misc/runekey.wav" : undefined);
+  if (!preferredSound) return eventCandidates;
+  return [preferredSound, ...eventCandidates.filter((candidate) => soundKey(candidate) !== soundKey(preferredSound))];
 }
 
 function pickupSoundEvent(entity: QuakeEntity): QuakeSoundEvent {
   const classname = entity.classname;
   if (classname === "item_health") return "healthPickup";
   if (classname.startsWith("item_armor")) return "armorPickup";
-  if (classname.startsWith("key_") || classname === "item_key1" || classname === "item_key2") return "keyPickup";
+  if (classname.startsWith("key_") || classname === "item_key1" || classname === "item_key2" || classname === "item_sigil") {
+    return "keyPickup";
+  }
   if (classname.startsWith("weapon_")) return "weaponPickup";
   if (classname.startsWith("item_artifact_")) return "powerupPickup";
   return "genericPickup";
